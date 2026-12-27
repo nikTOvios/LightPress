@@ -97,11 +97,11 @@ The old README and old `gui/zfuse_gui.py` mentioned four extra engines (`zfuse-m
 ## Build
 
 ```bash
-gcc -O3 -Wall -Wextra -fstack-protector-strong -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -I src -o build/zfuse-core.exe src/zfuse-core.c src/zfuse-bwt.c src/zfuse-crypto.c -lshell32 -lbcrypt
-gcc -O3 -Wall -Wextra -fstack-protector-strong -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -o build/zfuse-pack.exe src/zfuse-pack.c src/zfuse-crypto.c -lshell32 -lbcrypt
+gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -I src -o build/zfuse-core.exe src/zfuse-core.c src/zfuse-bwt.c src/zfuse-crypto.c -lshell32 -lbcrypt
+gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -o build/zfuse-pack.exe src/zfuse-pack.c src/zfuse-crypto.c -lshell32 -lbcrypt
 ```
 
-Only Windows system libraries are used: `shell32` (`CommandLineToArgvW`) and `bcrypt` (`BCryptGenRandom` as randomness source). No third-party code: AES-256, SHA-256, HMAC and PBKDF2 are implemented in `src/zfuse-crypto.c`; compile that file with `-DZFUSE_CRYPTO_TEST` for its self-test (FIPS-197 AES-256, RFC 4231 HMAC, PBKDF2 vectors, container header and tag).
+Only Windows system libraries are used: `shell32` (`CommandLineToArgvW`) and `bcrypt` (`BCryptGenRandom` as randomness source). Builds must pass `-static` so `libssp` (for `-fstack-protector-strong`) and `libgcc` are linked in: otherwise the exes implicitly depend on `libssp-0.dll` / `libgcc_s_*.dll`, fail to start on machines without MinGW, and the GUI probe misreports valid archives as "not a zfuse archive". `build.ps1` checks the import tables of both exes after compiling and fails if such runtime DLLs are required. No third-party code: AES-256, SHA-256, HMAC and PBKDF2 are implemented in `src/zfuse-crypto.c`; compile that file with `-DZFUSE_CRYPTO_TEST` for its self-test (FIPS-197 AES-256, RFC 4231 HMAC, PBKDF2 vectors, container header and tag).
 
 One command builds the distribution (needs Python 3 + PyInstaller):
 

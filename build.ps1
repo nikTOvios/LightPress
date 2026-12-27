@@ -31,11 +31,22 @@ try {
 Say "[1/6] 编译 zfuse-core / zfuse-pack"
 New-Item -ItemType Directory -Force -Path 'build' | Out-Null
 
-& gcc -O3 -Wall -Wextra -fstack-protector-strong '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,--high-entropy-va' -I 'src' -o 'build/zfuse-core.exe' 'src/zfuse-core.c' 'src/zfuse-bwt.c' 'src/zfuse-crypto.c' -lshell32 -lbcrypt
+& gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,--high-entropy-va' -I 'src' -o 'build/zfuse-core.exe' 'src/zfuse-core.c' 'src/zfuse-bwt.c' 'src/zfuse-crypto.c' -lshell32 -lbcrypt
 if ($LASTEXITCODE -ne 0) { throw 'zfuse-core 编译失败' }
 
-& gcc -O3 -Wall -Wextra -fstack-protector-strong '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,--high-entropy-va' -o 'build/zfuse-pack.exe' 'src/zfuse-pack.c' 'src/zfuse-crypto.c' -lshell32 -lbcrypt
+& gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,--high-entropy-va' -o 'build/zfuse-pack.exe' 'src/zfuse-pack.c' 'src/zfuse-crypto.c' -lshell32 -lbcrypt
 if ($LASTEXITCODE -ne 0) { throw 'zfuse-pack 编译失败' }
+
+# 产物必须不依赖 MinGW 运行库 DLL：libgcc_s_*.dll / libssp-0.dll 等没有随包分发，
+# 否则在没装 MinGW 的机器上引擎无法启动，GUI 的 probe 会失败并误报“不是 zfuse 归档”。
+$objdump = (& gcc -print-prog-name=objdump | Select-Object -Last 1).Trim()
+foreach ($exe in @('build/zfuse-core.exe', 'build/zfuse-pack.exe')) {
+    $deps = & $objdump -p $exe | Select-String 'DLL Name:' | ForEach-Object { ($_.Line -split 'DLL Name:')[-1].Trim().ToLower() }
+    $badDeps = @($deps | Where-Object { $_ -match '^(libgcc|libssp|libwinpthread|libstdc)' })
+    if ($badDeps.Count -gt 0) {
+        throw "$exe 仍依赖 MinGW 运行库 DLL：$($badDeps -join ', ')（-static 静态链接失败）"
+    }
+}
 
 Say '    Python 语法检查'
 & python -m py_compile 'gui/zfuse_gui.py' 'regress.py' 'bench_verify.py' 'bench_ab.py' 'bench_silesia.py' 'zfuse_manifest.py'

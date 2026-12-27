@@ -100,11 +100,11 @@
 ## 构建
 
 ```bash
-gcc -O3 -Wall -Wextra -fstack-protector-strong -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -I src -o build/zfuse-core.exe src/zfuse-core.c src/zfuse-bwt.c src/zfuse-crypto.c -lshell32 -lbcrypt
-gcc -O3 -Wall -Wextra -fstack-protector-strong -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -o build/zfuse-pack.exe src/zfuse-pack.c src/zfuse-crypto.c -lshell32 -lbcrypt
+gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -I src -o build/zfuse-core.exe src/zfuse-core.c src/zfuse-bwt.c src/zfuse-crypto.c -lshell32 -lbcrypt
+gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -o build/zfuse-pack.exe src/zfuse-pack.c src/zfuse-crypto.c -lshell32 -lbcrypt
 ```
 
-只依赖 Windows 系统库：`shell32`（`CommandLineToArgvW`）与 `bcrypt`（`BCryptGenRandom` 作随机源），无任何第三方库。AES-256、SHA-256、HMAC、PBKDF2 全部自带实现（`src/zfuse-crypto.c`）；加 `-DZFUSE_CRYPTO_TEST` 单独编译该文件即可跑自检（覆盖 FIPS-197 AES-256、RFC 4231 HMAC、PBKDF2 已知向量、容器头与标签）。
+只依赖 Windows 系统库：`shell32`（`CommandLineToArgvW`）与 `bcrypt`（`BCryptGenRandom` 作随机源），无任何第三方库。编译必须带 `-static`，把 `-fstack-protector-strong` 所需的 `libssp` 与 `libgcc` 静态链接进去——否则生成的 exe 会隐式依赖 `libssp-0.dll` / `libgcc_s_*.dll`，在没装 MinGW 的机器上引擎起不来，GUI 探测归档也会误报“不是 zfuse 归档”。`build.ps1` 编译后会检查两个 exe 的 DLL 导入表，发现这类运行库依赖直接报错。AES-256、SHA-256、HMAC、PBKDF2 全部自带实现（`src/zfuse-crypto.c`）；加 `-DZFUSE_CRYPTO_TEST` 单独编译该文件即可跑自检（覆盖 FIPS-197 AES-256、RFC 4231 HMAC、PBKDF2 已知向量、容器头与标签）。
 
 一条命令出程序包（需要 Python 3 + PyInstaller）：
 

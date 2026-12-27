@@ -111,6 +111,14 @@ One command builds the distribution (needs Python 3 + PyInstaller):
 
 It compiles both programs and runs Python syntax checks, the crypto self-test and the BWT self-test, freezes the GUI, assembles `dist/zfuse-win64-v1.6.0/`, runs the GUI self-test and the regression suite, writes `SHA256SUMS.txt` and creates the zip, then extracts the final ZIP into a temp directory and re-checks its checksums, GUI self-test and regression suite once more.
 
+For a single all-in-one executable instead:
+
+```powershell
+.\build-single.ps1
+```
+
+It compiles the two statically linked engines, embeds them into one `dist/zfuse.exe` with PyInstaller `--onefile --add-binary` (double-click to run; no side-by-side exes required), and runs `--selftest` in an empty folder to verify that five levels, encryption, and pack/unpack all use the bundled engines. No zip is produced.
+
 ---
 
 ## Usage

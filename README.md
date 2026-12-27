@@ -114,6 +114,14 @@ gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -Wl
 
 它会编译两个程序并跑 Python 语法检查、加密模块自检、BWT 自测，冻结图形界面，组装 `dist/zfuse-win64-v1.6.0/`，跑界面自检和回归套件，写 `SHA256SUMS.txt` 并打成 zip，最后把 zip 解开放到临时目录再复核校验和、自检与回归一遍。
 
+只要一个单文件总程序时，运行：
+
+```powershell
+.\build-single.ps1
+```
+
+它会编译静态链接的两个引擎，再用 PyInstaller `--onefile --add-binary` 把它们内嵌进同一个 `dist/zfuse.exe`（双击即用，不再需要旁边的三个 exe），并在空目录里跑 `--selftest` 确认五档、加密、打包解包全部走内置引擎；不生成 zip。
+
 ---
 
 ## 用法

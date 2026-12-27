@@ -237,10 +237,16 @@ def save_settings(s):
 
 # --------------------------------------------------------------------------- helpers (kept API)
 def find_exe(name):
-    """Find the program next to this GUI. Frozen builds trust only the same folder; source runs may use ZFUSE_BIN."""
+    """Find engines bundled inside the onefile exe first, then next to this GUI. Source runs may use ZFUSE_BIN."""
     cands = []
     env = os.environ.get('ZFUSE_BIN')
     if getattr(sys, 'frozen', False):
+        # PyInstaller onefile extracts --add-binary engines into sys._MEIPASS.
+        # Prefer those so a single zfuse.exe is self-contained even if an old
+        # zfuse-core.exe / zfuse-pack.exe happens to sit next to it.
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            cands.append(os.path.join(meipass, name))
         cands.append(os.path.join(HERE, name))
     else:
         if env:

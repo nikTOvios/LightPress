@@ -100,11 +100,11 @@
 ## 构建
 
 ```bash
-gcc -O3 -Wall -Wextra -fstack-protector-strong -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -I src -o build/zfuse-core.exe src/zfuse-core.c src/zfuse-bwt.c src/zfuse-crypto.c -lshell32 -lbcrypt
-gcc -O3 -Wall -Wextra -fstack-protector-strong -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -o build/zfuse-pack.exe src/zfuse-pack.c src/zfuse-crypto.c -lshell32 -lbcrypt
+gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -I src -o build/zfuse-core.exe src/zfuse-core.c src/zfuse-bwt.c src/zfuse-crypto.c -lshell32 -lbcrypt
+gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -o build/zfuse-pack.exe src/zfuse-pack.c src/zfuse-crypto.c -lshell32 -lbcrypt
 ```
 
-只依赖 Windows 系统库：`shell32`（`CommandLineToArgvW`）与 `bcrypt`（`BCryptGenRandom` 作随机源），无任何第三方库。AES-256、SHA-256、HMAC、PBKDF2 全部自带实现（`src/zfuse-crypto.c`）；加 `-DZFUSE_CRYPTO_TEST` 单独编译该文件即可跑自检（覆盖 FIPS-197 AES-256、RFC 4231 HMAC、PBKDF2 已知向量、容器头与标签）。
+只依赖 Windows 系统库：`shell32`（`CommandLineToArgvW`）与 `bcrypt`（`BCryptGenRandom` 作随机源），无任何第三方库。编译必须带 `-static`，把 `-fstack-protector-strong` 所需的 `libssp` 与 `libgcc` 静态链接进去——否则生成的 exe 会隐式依赖 `libssp-0.dll` / `libgcc_s_*.dll`，在没装 MinGW 的机器上引擎起不来，GUI 探测归档也会误报“不是 zfuse 归档”。`build.ps1` 编译后会检查两个 exe 的 DLL 导入表，发现这类运行库依赖直接报错。AES-256、SHA-256、HMAC、PBKDF2 全部自带实现（`src/zfuse-crypto.c`）；加 `-DZFUSE_CRYPTO_TEST` 单独编译该文件即可跑自检（覆盖 FIPS-197 AES-256、RFC 4231 HMAC、PBKDF2 已知向量、容器头与标签）。
 
 一条命令出程序包（需要 Python 3 + PyInstaller）：
 
@@ -113,6 +113,14 @@ gcc -O3 -Wall -Wextra -fstack-protector-strong -Wl,--dynamicbase -Wl,--nxcompat 
 ```
 
 它会编译两个程序并跑 Python 语法检查、加密模块自检、BWT 自测，冻结图形界面，组装 `dist/zfuse-win64-v1.6.0/`，跑界面自检和回归套件，写 `SHA256SUMS.txt` 并打成 zip，最后把 zip 解开放到临时目录再复核校验和、自检与回归一遍。
+
+只要一个单文件总程序时，运行：
+
+```powershell
+.\build-single.ps1
+```
+
+它会编译静态链接的两个引擎，再用 PyInstaller `--onefile --add-binary` 把它们内嵌进同一个 `dist/zfuse.exe`（双击即用，不再需要旁边的三个 exe），并在空目录里跑 `--selftest` 确认五档、加密、打包解包全部走内置引擎；不生成 zip。
 
 ---
 

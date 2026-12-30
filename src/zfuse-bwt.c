@@ -187,6 +187,92 @@ fail:
     return -1;
 }
 
+
+/* First SA-IS pass specialized for byte strings. The unique zero
+   terminator is implicit. Each 16-bit item packs the bucket number
+   and the S/L flag, keeping the working set small during both scans. */
+static inline void byte_induce(const uint16_t *tags, int32_t *sa, int n,
+                                const int32_t *seed, int m,
+                                const int *lo,const int *hi,const int *mid){
+    int w[257];
+    memset(sa,255,(size_t)n*sizeof(*sa));
+    memcpy(w,mid,sizeof(w));
+    for(int i=0;i<m;i++){
+        int at=seed[i];sa[w[tags[at]>>1]++]=at;
+    }
+    memcpy(w,lo,sizeof(w));
+    for(int i=0;i<n;i++){
+        if(i+32<n && sa[i+32]>0)__builtin_prefetch(tags+sa[i+32]-1);
+        int j=sa[i];if(j<=0)continue;
+        unsigned v=tags[j-1];
+        if(!(v&1))sa[w[v>>1]++]=j-1;
+    }
+    memcpy(w,hi,sizeof(w));
+    for(int i=n-1;i>=0;i--){
+        if(i>=32 && sa[i-32]>0)__builtin_prefetch(tags+sa[i-32]-1);
+        int j=sa[i];if(j<=0)continue;
+        unsigned v=tags[j-1];
+        if(v&1)sa[--w[v>>1]]=j-1;
+    }
+}
+static int byte_sa(const uint8_t *s,int32_t *sa,int n){
+    if(n<3)return -1;
+    int lim=n/2+1;
+    uint16_t *t=malloc((size_t)n*2);
+    int32_t *lms=malloc((size_t)lim*4),*rank=malloc((size_t)lim*4);
+    int32_t *seq=NULL,*sorted=NULL;
+    int lo[257],hi[257],mid[257],counts[514]={0};
+    if(!t||!lms||!rank)goto bad;
+    t[n-1]=1;counts[1]=1;
+    unsigned next=0;
+    for(int i=n-2;i>=0;i--){
+        unsigned v=((unsigned)s[i]+1)<<1;
+        /* If the symbols are equal, inherit the type on the right. */
+        v+=(v<next);
+        t[i]=(uint16_t)v;counts[v]++;next=v;
+    }
+    int total=0,m=0;
+    for(int a=0;a<=256;a++){
+        lo[a]=total;total+=counts[2*a];mid[a]=total;
+        total+=counts[2*a+1];hi[a]=total;
+    }
+    for(int i=1;i<n;i++)if((t[i]&1)&&!(t[i-1]&1)){
+        lms[m]=i;rank[i>>1]=m++;
+    }
+    if(m<1)goto bad;
+    byte_induce(t,sa,n,lms,m,lo,hi,mid);
+    int j=0;
+    for(int i=0;i<n;i++){
+        int q=sa[i];
+        if(q>0 && (t[q]&1) && !(t[q-1]&1))sa[j++]=q;
+    }
+    if(j!=m)goto bad;
+    sorted=malloc((size_t)m*4);
+    seq=malloc((size_t)m*4);
+    if(!seq||!sorted)goto bad;
+    int name=0,prev=n-1,prevlen=1;
+    seq[m-1]=0;
+    for(int i=1;i<m;i++){
+        int r=sa[i],index=rank[r>>1];
+        if(index>=m-1)goto bad;
+        int len=lms[index+1]+1-r;
+        if(prevlen!=len||memcmp(s+prev,s+r,(size_t)len-1)!=0||t[prev+len-1]!=t[r+len-1])name++;
+        seq[index]=name;
+        prev=r;prevlen=len;
+    }
+    free(rank);rank=NULL;
+    if(name+1<m){
+        if(zbwt_sais(seq,sorted,m,name+1)!=0)goto bad;
+        for(int i=0;i<m;i++)sorted[i]=lms[sorted[i]];
+    }else memcpy(sorted,sa,(size_t)m*4);
+    byte_induce(t,sa,n,sorted,m,lo,hi,mid);
+    free(t);free(seq);free(lms);free(sorted);
+    return 0;
+bad:
+    free(t);free(rank);free(seq);free(lms);free(sorted);
+    return -1;
+}
+
 /* ================= [2] BWT 正/逆变换 ================= */
 
 /* 生成 BWT 字节列。
@@ -275,7 +361,12 @@ static void zbwt_rce_init(ZBWT_RCE *c, uint8_t *out, size_t cap)
     c->out = out; c->op = 0; c->cap = cap; c->err = 0;
 }
 
-static void zbwt_rce_shift(ZBWT_RCE *c)
+#if defined(__GNUC__)
+#define BWT_INLINE static inline __attribute__((always_inline))
+#else
+#define BWT_INLINE static inline
+#endif
+BWT_INLINE void zbwt_rce_shift(ZBWT_RCE *c)
 {
     if ((uint32_t)c->low < 0xFF000000u || (uint32_t)(c->low >> 32) != 0) {
         uint8_t carry = (uint8_t)(c->low >> 32);
@@ -291,7 +382,7 @@ static void zbwt_rce_shift(ZBWT_RCE *c)
     c->low = (uint64_t)(((uint32_t)c->low) << 8);
 }
 
-static void zbwt_rce_bit(ZBWT_RCE *c, uint16_t *pr, uint32_t bit)
+BWT_INLINE void zbwt_rce_bit(ZBWT_RCE *c, uint16_t *pr, uint32_t bit)
 {
     uint32_t bound = (c->range >> ZBWT_RCBITS) * (uint32_t)*pr;
     if (!bit) {
@@ -316,7 +407,7 @@ static void zbwt_rce_flush(ZBWT_RCE *c)
 }
 
 /* 位树：高字节在前（MSB first），nb 位 */
-static void zbwt_tree_enc(ZBWT_RCE *c, uint16_t *pr, uint32_t v, int nb)
+BWT_INLINE void zbwt_tree_enc(ZBWT_RCE *c, uint16_t *pr, uint32_t v, int nb)
 {
     uint32_t m = 1;
     int i;
@@ -337,7 +428,7 @@ static void zbwt_rcd_init(ZBWT_RCD *d, const uint8_t *in, size_t sn)
     }
 }
 
-static uint32_t zbwt_rcd_bit(ZBWT_RCD *d, uint16_t *pr)
+BWT_INLINE uint32_t zbwt_rcd_bit(ZBWT_RCD *d, uint16_t *pr)
 {
     uint32_t bound = (d->range >> ZBWT_RCBITS) * (uint32_t)*pr;
     uint32_t bit;
@@ -379,6 +470,17 @@ static uint32_t zbwt_tree_dec(ZBWT_RCD *d, uint16_t *pr, int nb)
 #define ZBWT_LBCTX  4      /* 长度桶上下文数：上一个桶 0/1/2/>=3 */
 #define ZBWT_NLENB  10     /* 桶号空间：0=长度1，1..8=按位宽，9=转义(>256) */
 
+/* ZBW3. Estimate log rank and log run length separately. The first
+   context tracks the current neighbourhood; a second tracks each symbol's
+   own return interval and the third is a shorter sliding history. */
+typedef struct {
+    uint16_t base[2][512][25], near[2][128][25], sym[2][256][8][10];
+    uint16_t bits[2][16][25][24], global[2][25][24];
+    uint16_t hist[2][256];
+    uint16_t curve[2][12][65], backs[2][256][8];
+    uint16_t group[2][16][25];
+    uint32_t trend[2], rankmean, runmean, last;
+} RunMix;
 typedef struct {
     /* 游程长度：桶号选择 + 桶内负载位，上下文 = 上一个游程的长度桶 */
     uint16_t isOne[ZBWT_LBCTX];
@@ -387,8 +489,13 @@ typedef struct {
     /* 符号：move-to-front 秩，自适应二叉树，上下文 = 上一个 BWT 字节（order-1） */
     uint16_t mtSym[ZBWT_SYMCTX][256];
     /* move-to-front 状态（数组 + 逆表，移动代价 O(秩)） */
+    /* ZBW2: code the rank before the run. A rank close to the front and
+       the recent run lengths help predict whether this run is long. */
+    uint16_t rlen[128][25], rtail[25][24];
     uint8_t  mt[256];
     uint8_t  mpos[256];
+    uint32_t cost,repeat,prev_rank;
+    RunMix rm;
     uint32_t nSym;              /* 统计用 */
 } ZBWT_MODEL;
 
@@ -400,13 +507,14 @@ static void zbwt_model_init(ZBWT_MODEL *m)
     size_t i;
     for (i = 0; i < n; ++i) q[i] = (uint16_t)ZBWT_RCINIT;
     for (i = 0; i < 256; ++i) { m->mt[i] = (uint8_t)i; m->mpos[i] = (uint8_t)i; }
+    m->cost=m->repeat=m->prev_rank=0;
     m->nSym = 0;
 }
 
 /* 把符号 s 移到 MTF 表头。秩太大时不动（惰性 MTF），
  * 这样随机数据不会因为平均秩 ~128 而拖慢编码；两侧规则一致，状态仍然同步。 */
 #define ZBWT_MTF_MAXRANK 255
-static void zbwt_mtf_move(ZBWT_MODEL *m, uint32_t s)
+BWT_INLINE void zbwt_mtf_move(ZBWT_MODEL *m, uint32_t s)
 {
     uint32_t p = m->mpos[s], i;
     if (p == 0) return;
@@ -522,7 +630,137 @@ static double zbwt_tsec(void)
 
 /* ================= [5] 公开接口 ================= */
 
-size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap)
+/* Fixed integer histories, reset for each independent frame. */
+static inline unsigned logbits(uint32_t v){
+    unsigned b=0;
+    while(v>1){ b++; v>>=1; }
+    return b;
+}
+static inline unsigned rank_ctx(const ZBWT_MODEL *m){
+    unsigned scale=logbits(1+(m->cost>>2));
+    unsigned runs=m->repeat>=24?3:m->repeat>=8?2:m->repeat>=2?1:0;
+    unsigned recent=m->prev_rank<=1?0:m->prev_rank<=3?1:m->prev_rank<=9?2:3;
+    return scale*16+runs*4+recent;
+}
+static inline unsigned run_ctx(const ZBWT_MODEL *m,unsigned rank,int prevB){
+    unsigned recent=m->repeat>=24?3:m->repeat>=8?2:m->repeat>=2?1:0;
+    unsigned r=rank<=1?0:rank<=3?1:rank<=8?2:rank<=32?3:4;
+    return r*16+recent*4+(unsigned)prevB;
+}
+static inline void history(ZBWT_MODEL *m,unsigned rank,uint32_t len,int *prevB){
+    m->cost=m->cost-(m->cost>>2)+(rank<64?rank:64);
+    m->repeat=m->repeat-((m->repeat+3)>>2)+(len<32?len-1:31);
+    m->prev_rank=rank;
+    *prevB=len==1?0:len==2?1:len<=5?2:3;
+}
+static void emit_v2(ZBWT_RCE *c,ZBWT_MODEL *m,uint32_t sym,uint32_t len,int *prevB){
+    unsigned r=m->mpos[sym], b=logbits(len);
+    zbwt_tree_enc(c,m->mtSym[rank_ctx(m)],(r-1)&255,8);
+    uint16_t *q=m->rlen[run_ctx(m,r,*prevB)];
+    for(unsigned i=0;i<b;i++) zbwt_rce_bit(c,q+i,1);
+    if(b<24) zbwt_rce_bit(c,q+b,0);
+    for(int i=(int)b-1;i>=0;i--) zbwt_rce_bit(c,&m->rtail[b][i],(len>>i)&1);
+    history(m,r,len,prevB);
+    zbwt_mtf_move(m,sym);
+}
+static void read_v2(ZBWT_RCD *d,ZBWT_MODEL *m,uint32_t *sym,uint32_t *len,int *prevB){
+    unsigned r=(zbwt_tree_dec(d,m->mtSym[rank_ctx(m)],8)+1)&255;
+    uint16_t *q=m->rlen[run_ctx(m,r,*prevB)];
+    unsigned b=0;
+    while(b<24 && zbwt_rcd_bit(d,q+b)) b++;
+    uint32_t l=1;
+    for(int i=(int)b-1;i>=0;i--) l=2*l+zbwt_rcd_bit(d,&m->rtail[b][i]);
+    *len=l; *sym=m->mt[r];
+    history(m,r,l,prevB);
+    zbwt_mtf_move(m,*sym);
+}
+static inline void rm_init(RunMix *p){
+    memset(p,0,sizeof(*p));
+    uint16_t *s=(uint16_t*)p;
+    for(size_t j=0;j<offsetof(RunMix,trend)/2;j++)s[j]=16384;
+    memset(p->hist,0,sizeof(p->hist));
+    for(int t=0;t<2;t++)for(int i=0;i<12;i++)
+        for(int j=0;j<65;j++)p->curve[t][i][j]=(uint16_t)(j==0?16:j==64?32752:512*j);
+}
+static inline unsigned lg(unsigned x){return 31u-__builtin_clz(x|1);}
+BWT_INLINE unsigned rm_bit(ZBWT_RCE *c,ZBWT_RCD *d,unsigned b,unsigned p){
+    if(c){
+        uint32_t bound=(c->range>>15)*p;
+        if(!b)c->range=bound;
+        else {c->low+=bound;c->range-=bound;}
+        while(c->range<(1u<<24)){
+            if(!c->range){c->err=1;return 0;}
+            c->range<<=8;zbwt_rce_shift(c);
+        }
+    }else{
+        uint32_t bound=(d->range>>15)*p;
+        b=d->code>=bound;
+        if(!b)d->range=bound;
+        else {d->range-=bound;d->code-=bound;}
+        while(d->range<(1u<<24)){
+            if(!d->range || d->ip>=d->sn){d->err=1;return 0;}
+            d->range<<=8; d->code=(d->code<<8)|d->in[d->ip++];
+        }
+    }
+    return b;
+}
+BWT_INLINE void rm_up(uint16_t *p,int y,int speed){
+    int adj=y?-(int)*p:32768-(int)*p;
+    *p=(uint16_t)(*p+((adj+((1<<(speed-1))-1))>>speed));
+}
+static inline unsigned rm_int(RunMix *p,ZBWT_RCE *c,ZBWT_RCD *d,
+                               unsigned val,unsigned symbol,unsigned run,unsigned r){
+    unsigned z=0, limit=run?24:8;
+    unsigned local=lg(p->rankmean+4)-2;
+    unsigned broad=lg(p->runmean+4)-2;
+    unsigned depth=lg(r);
+    unsigned bucket=(run?(depth>6?6:depth):local);
+    unsigned scale=bucket*64+((broad>3?3:broad)<<4)+(p->trend[run]&15);
+    unsigned rapid=((p->trend[run]&31)<<2)+(run?(r>4?3:r-1):(p->trend[1]&3));
+    unsigned hist=p->hist[run][symbol]&7;
+    uint16_t *slow=p->base[run][scale],*fast=p->near[run][rapid],*ch=p->sym[run][symbol][hist];
+    for(;z<limit;z++){
+        uint16_t *q=ch+(z<9?z:9);
+        unsigned state=(z>2?2:z)*4+(bucket>3?3:bucket);
+        uint16_t *by=p->backs[run][symbol]+(z>7?7:z);
+        uint16_t *gg=p->group[run][bucket*2+(broad>0)]+z;
+        unsigned prob=(slow[z]*7+fast[z]*3+*q*2+*by*2+*gg*2)>>4;
+        unsigned k=prob>>9,f=prob&511;
+        uint16_t *curve=p->curve[run][state]+k;
+        unsigned adjusted=(curve[0]*(512-f)+curve[1]*f)>>9;
+        prob=(prob+3*adjusted)>>2;
+        unsigned b=rm_bit(c,d,(val>>(z+1))!=0,prob);
+        rm_up(slow+z,b,6);rm_up(fast+z,b,4);rm_up(q,b,5);
+        rm_up(by,b,5);rm_up(gg,b,6);
+        rm_up(curve+(f>=256),b,8);
+        if(!b)break;
+    }
+    unsigned x=1;
+    uint16_t *q=p->bits[run][bucket*2+(broad!=0)][z];
+    uint16_t *g=p->global[run][z];
+    for(int k=(int)z-1;k>=0;k--){
+        unsigned b=rm_bit(c,d,(val>>k)&1,(q[k]*3+g[k])>>2);
+        x=2*x+b;rm_up(q+k,b,6);rm_up(g+k,b,8);
+    }
+    p->hist[run][symbol]=(uint16_t)(2*hist+(z!=0));
+    p->trend[run]=p->trend[run]*4+(z<3?z:3);
+    if(run)p->runmean=p->runmean-((p->runmean+3)>>2)+(x>32?31:x-1);
+    else p->rankmean=p->rankmean-((p->rankmean+3)>>2)+(x>96?96:x);
+    return x;
+}
+static inline void rm_code(ZBWT_MODEL *m,ZBWT_RCE *c,ZBWT_RCD *d,unsigned *symbol,unsigned *len){
+    RunMix *p=&m->rm;
+    unsigned r=c?((m->mpos[*symbol]+255)&255)+1:0;
+    r=rm_int(p,c,d,r,p->last,0,1);
+    if(r>256){if(d)d->err=1;*len=0;return;}
+    unsigned s=m->mt[r&255];
+    *len=rm_int(p,c,d,c?*len:0,s,1,r);
+    *symbol=s;
+    p->last=s;
+    zbwt_mtf_move(m,s);
+}
+
+static size_t encode_common(const uint8_t *src, size_t n, uint8_t *dst, size_t cap,int v2)
 {
     int32_t *T = NULL, *SA = NULL;
     uint8_t *col = NULL;
@@ -541,15 +779,20 @@ size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap)
     if (cap < ZBWT_HDR + 16u) return 0;
 
     N = (int32_t)n + 1;                       /* 含唯一最小哨兵 */
-    T  = (int32_t *)malloc((size_t)N * sizeof(int32_t));
     SA = (int32_t *)malloc((size_t)N * sizeof(int32_t));
-    if (!T || !SA) { free(T); free(SA); return 0; }
-    for (i = 0; i < n; ++i) T[i] = (int32_t)src[i] + 1;
-    T[n] = 0;
+    if(!SA)return 0;
     t0 = ZBWT_T0();
-    if (zbwt_sais(T, SA, N, 257) != 0) { free(T); free(SA); return 0; }
+    if(v2==2){
+        if(byte_sa(src,SA,N)!=0){free(SA); return 0;}
+    }else{
+        T=(int32_t *)malloc((size_t)N*sizeof(int32_t));
+        if(!T){free(SA);return 0;}
+        for(i=0;i<n;++i) T[i]=(int32_t)src[i]+1;
+        T[n]=0;
+        if(zbwt_sais(T,SA,N,257)!=0){free(T);free(SA);return 0;}
+        free(T);
+    }
     t1 = ZBWT_T0();
-    free(T);
 
     /* r = 增广 SA 中"后缀从 0 开始"那一行的行号，也就是哨兵行的位置 */
     for (i = 0; i < (size_t)N; ++i)
@@ -560,7 +803,8 @@ size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap)
     if (!m) { free(SA); return 0; }
     zbwt_model_init(m);
 
-    memcpy(dst, ZBWT_MAGIC, 4);
+    if(v2==2)rm_init(&m->rm);
+    memcpy(dst, v2==2?"ZBW3":v2?"ZBW2":ZBWT_MAGIC, 4);
     zbwt_put32(dst + 4, (uint32_t)n);
     zbwt_put32(dst + 8, (uint32_t)prim);
     zbwt_rce_init(&c, dst + ZBWT_HDR, cap - ZBWT_HDR);
@@ -578,7 +822,7 @@ size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap)
     for (i = 0; i < n; ++i) {
         uint8_t s = col[i];
         if (run && s != cur) {
-            zbwt_emit_run(&c, m, cur, run, &prevSym, &prevB);
+            if(v2==2)rm_code(m,&c,NULL,&cur,&run); else if(v2) emit_v2(&c,m,cur,run,&prevB); else zbwt_emit_run(&c, m, cur, run, &prevSym, &prevB);
             run = 0;
             nrun++;
         }
@@ -586,7 +830,7 @@ size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap)
         run++;
         if (c.err) break;
     }
-    if (!c.err && run) { zbwt_emit_run(&c, m, cur, run, &prevSym, &prevB); nrun++; }
+    if (!c.err && run) { if(v2==2)rm_code(m,&c,NULL,&cur,&run); else if(v2) emit_v2(&c,m,cur,run,&prevB); else zbwt_emit_run(&c, m, cur, run, &prevSym, &prevB); nrun++; }
     t4 = ZBWT_T0();
     if (c.err) { free(m); free(col); free(SA); return 0; }
     zbwt_rce_flush(&c);
@@ -605,6 +849,16 @@ size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap)
     return total;
 }
 
+size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap){
+    return encode_common(src,n,dst,cap,0);
+}
+size_t zfuse_bwt_encode2(const uint8_t *src, size_t n, uint8_t *dst, size_t cap){
+    return encode_common(src,n,dst,cap,1);
+}
+size_t zfuse_bwt_encode3(const uint8_t *src, size_t n, uint8_t *dst, size_t cap){
+    return encode_common(src,n,dst,cap,2);
+}
+
 int zfuse_bwt_decode(const uint8_t *src, size_t sn, uint8_t *dst, size_t dn)
 {
     ZBWT_MODEL *m = NULL;
@@ -619,7 +873,8 @@ int zfuse_bwt_decode(const uint8_t *src, size_t sn, uint8_t *dst, size_t dn)
     if (!src || !dst) return -1;
     if (dn == 0) return -1;
     if (sn < ZBWT_HDR + 5u) return -1;
-    if (memcmp(src, ZBWT_MAGIC, 4) != 0) return -1;
+    int v2=memcmp(src,"ZBW3",4)==0?2:memcmp(src,"ZBW2",4)==0;
+    if (!v2 && memcmp(src, ZBWT_MAGIC, 4) != 0) return -1;
     n = zbwt_get32(src + 4);
     if ((size_t)n != dn) return -1;
     r = zbwt_get32(src + 8);                  /* 哨兵行在增广列里的行号 */
@@ -630,13 +885,16 @@ int zfuse_bwt_decode(const uint8_t *src, size_t sn, uint8_t *dst, size_t dn)
     if (!m || !B) { free(m); free(B); return -1; }
     zbwt_model_init(m);
 
+    if(v2==2)rm_init(&m->rm);
     zbwt_rcd_init(&d, src + ZBWT_HDR, sn - ZBWT_HDR);
     if (d.err) { free(m); free(B); return -1; }
 
     d0 = ZBWT_T0();
     while (pos < dn) {
-        uint32_t sym, len, i;
-        zbwt_dec_run(&d, m, &sym, &len, &prevSym, &prevB);
+        uint32_t sym=0, len=0, i;
+        if(v2==2)rm_code(m,NULL,&d,&sym,&len);
+        else if(v2) read_v2(&d,m,&sym,&len,&prevB);
+        else zbwt_dec_run(&d, m, &sym, &len, &prevSym, &prevB);
         if (d.err) { free(m); free(B); return -1; }
         if (len == 0u || (size_t)len > dn - pos) { free(m); free(B); return -1; }
         for (i = 0; i < len; ++i) B[pos + i] = (uint8_t)sym;

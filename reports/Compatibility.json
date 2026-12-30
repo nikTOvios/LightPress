@@ -1,0 +1,50 @@
+[
+  {
+    "check": "desktop_to_new",
+    "format": "ZPG1",
+    "level": 5,
+    "files": 12,
+    "archive_bytes": 47603509,
+    "sha256_match": true
+  },
+  {
+    "check": "compatible_to_desktop",
+    "format": "ZPK2",
+    "level": 5,
+    "files": 12,
+    "archive_bytes": 48968556,
+    "sha256_match": true
+  },
+  {
+    "check": "gui_default_gpu",
+    "format": "ZPG1",
+    "level": 5,
+    "files": 12,
+    "archive_bytes": 44136824,
+    "sha256_match": true
+  },
+  {
+    "check": "encrypted_gpu",
+    "format": "ZPK3",
+    "level": 4,
+    "files": 12,
+    "archive_bytes": 45014486,
+    "sha256_match": true
+  },
+  {
+    "check": "gpu_L1",
+    "format": "ZPG1",
+    "level": 1,
+    "files": 12,
+    "archive_bytes": 65391115,
+    "sha256_match": true
+  },
+  {
+    "check": "gpu_L2",
+    "format": "ZPG1",
+    "level": 2,
+    "files": 12,
+    "archive_bytes": 59892511,
+    "sha256_match": true
+  }
+]

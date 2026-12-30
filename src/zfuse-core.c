@@ -42,8 +42,16 @@
 #include <shellapi.h>
 #include "zfuse-bwt.h"
 #include "zfuse-crypto.h"
+#include "zfuse-gpu.h"
+#include "zfuse-cm.h"
 
-#define ZFUSE_VERSION "1.6.0"
+#define ZFUSE_VERSION "1.6.0-dc2"
+/* These options never change the legacy encoder unless explicitly enabled. */
+enum { LEGACY=0, GPU_AUTO=1, GPU_STRICT=2, CPU_PIPELINE=3 };
+static int g_accel=LEGACY, g_adapter=-1;
+static ZGpu *g_device=NULL;
+static ZGpuStats g_stats;
+static volatile LONG g_predicted=0,g_fallback=0,g_raw_fast=0;
 static int g_json=0;             /* --json：stdout 输出逐行 JSON 事件 */
 
 #ifdef ZDBG
@@ -60,7 +68,7 @@ static int g_json=0;             /* --json：stdout 输出逐行 JSON 事件 */
 #error "BLK_MB 过大：偏移码只有 24 个符号（窗口上限 16 MB）"
 #endif
 #ifndef NBLK
-#define NBLK 32
+#define NBLK 64
 #endif
 #ifndef MAXTHR
 #define MAXTHR 24
@@ -139,6 +147,8 @@ static void apply_level(int lv){
             bsz=4u<<20; win=(size_t)4096*1024; chain=64; lazy=64; break;
     default: g_use_rc=1; g_use_rep=1; break;
     }
+    if(g_accel && lv>=3){ bsz=(lv==3?3u:lv==4?6u:16u)<<20;
+        win=bsz; g_use_opt=lv>=4;g_use_rep=lv==3;chain=12; }
     if(win>bsz) win=bsz;            /* 块独立，窗口不可能超过块 */
     g_bsz=bsz; g_winsz=win; g_winmask=win-1; g_maxoff=win-1;
     g_cmpcap=(size_t)bsz + bsz/16 + 65536;
@@ -150,7 +160,7 @@ static void apply_level(int lv){
     /* BWT 是一次全块后缀排序（约 0.27 s/MB），每块都试要 2 倍时间换约 +3% 比率。
      * 实测 L3+BWT（4.3688x@18.6s）被 L4（4.7013x@14.8s）双向碾压，所以只给 L4/L5。 */
     g_use_bwt=(lv>=4);
-    if(g_no_bwt) g_use_bwt=0;
+    if(g_no_bwt || (g_accel && lv>=3)) g_use_bwt=0; /* Adaptive workers call BWT only once. */
     /* 桶数跟着窗口走：每桶保持 2~4 个候选，链遍历才不会退化成缓存缺失风暴 */
     {   int hb=18;
         while(hb<24 && ((size_t)1<<(hb+2))<=win) hb++;
@@ -535,6 +545,8 @@ typedef struct {
 } Matcher;
 
 static int matcher_init(Matcher*m){
+    /* Predictable blocks need no matcher. Defer these large allocations. */
+    if(g_accel) return 1;
     m->head=(uint32_t*)malloc(sizeof(uint32_t)*g_hsize);
     /* 按档位只分配用得上的那份：BT4 的 son 要 2*窗口 项，哈希链的 prev 只要 1*窗口 项 */
     m->son=NULL; m->prev=NULL;
@@ -563,9 +575,71 @@ static inline size_t match_len_cap(const uint8_t*src,size_t n,size_t pos,size_t 
     const uint8_t*a=src+pos-dist,*b=src+pos;
     size_t l=0,lim=n-pos;
     if(lim>cap) lim=cap;
-    while(l+8<=lim && rd64(a+l)==rd64(b+l)) l+=8;
+    while(l+8<=lim){
+        uint64_t diff=rd64(a+l)^rd64(b+l);
+        if(diff)return l+(__builtin_ctzll(diff)>>3);
+        l+=8;
+    }
     while(l<lim && a[l]==b[l]) l++;
     return l;
+}
+/* Build an immutable previous-position array. For very crowded GPU
+   buckets the CPU fills links in input order. Untrusted candidates are
+   range-checked and compared to the actual source bytes at use. */
+static int prepare_links(Matcher *m,const uint8_t *s,size_t n,int *random_block){
+    if(!m->prev) m->prev=malloc(sizeof(uint32_t)*g_bsz);
+    if(!m->head) m->head=malloc(sizeof(uint32_t)*g_hsize);
+    if(!m->seq){ m->seqcap=16384; m->seq=malloc(m->seqcap*sizeof(Seq)); }
+    if(!m->prev||!m->head||!m->seq) return 0;
+    int hw=g_device && zg_links(g_device,s,n,m->prev);
+    if(!hw && g_accel==GPU_STRICT) return 0;
+    if(!hw && g_accel==GPU_AUTO) InterlockedIncrement(&g_fallback);
+    memset(m->head,0,g_hsize*sizeof(uint32_t));
+    size_t hits=0;
+    for(uint32_t i=0;i+4<=n;i++){
+        uint32_t p=hw ? m->prev[i] : UINT32_MAX;
+        if(p==UINT32_MAX){
+            uint32_t h=h4(rd32(s+i));
+            p=m->head[h]; m->head[h]=i+1;
+            if(p && rd32(s+p-1)==rd32(s+i)) hits++;
+        }else{
+            if(p>i) p=0;
+            hits+=p!=0;
+        }
+        m->prev[i]=p;
+    }
+    /* Only bypass entropy coding when both tests suggest near-uniform
+       bytes. A rare four-byte repeat alone is insufficient evidence. */
+    *random_block=0;
+    if(n>=65536 && hits*250<n){
+        uint32_t counts[256]={0};
+        for(size_t j=0;j<16384;j++) counts[s[(j*n)>>14]]++;
+        uint32_t chi=0;
+        for(int j=0;j<256;j++){ int d=(int)counts[j]-64; chi+=(uint32_t)(d*d); }
+        if(chi<24000) *random_block=1;
+    }
+    return 1;
+}
+static inline int linked_search(Matcher *m,const uint8_t *s,size_t n,size_t pos,
+                                uint32_t *ml,uint32_t *md,int cap){
+    uint32_t ptr=m->prev[pos],best=3;
+    int cnt=0,depth=g_use_opt?(g_level>=5?10:8):g_chain;
+    const uint32_t v=rd32(s+pos);
+    size_t limit=n-pos;
+    if(g_use_opt && limit>g_lencap) limit=g_lencap;
+    while(ptr && depth-->0){
+        size_t p=ptr-1;
+        if(p>=pos || pos-p>g_maxoff) break;
+        if(s[p+best]==s[pos+best] && rd32(s+p)==v){
+            uint32_t len=(uint32_t)match_len_cap(s,n,pos,pos-p,limit);
+            if(len>best){
+                best=len; ml[cnt]=len; md[cnt++]=(uint32_t)(pos-p);
+                if(cnt==cap || len>=limit || len>=NICE_LEN) break;
+            }
+        }
+        ptr=m->prev[p];
+    }
+    return cnt;
 }
 static inline size_t match_len_at(const uint8_t*src,size_t n,size_t pos,size_t dist){
     return match_len_cap(src,n,pos,dist,(size_t)REP_MAXLEN);
@@ -673,7 +747,7 @@ static size_t parse_block(Matcher*m,const uint8_t*src,size_t n){
     memset(m->fml,0,sizeof(m->fml));
     memset(m->fof,0,sizeof(m->fof));
     while(ip+12<=n){
-        int nm=g_use_bt4 ? bt4_search(m,src,n,ip,rd32(src+ip),cl,cd,32)
+        int nm=g_accel ? linked_search(m,src,n,ip,cl,cd,32) : g_use_bt4 ? bt4_search(m,src,n,ip,rd32(src+ip),cl,cd,32)
                          : chain_search(m,src,n,ip,rd32(src+ip),cl,cd,32);
         size_t ml=0,off=0;
         if(nm>0){ ml=cl[nm-1]; off=cd[nm-1]; }
@@ -696,7 +770,7 @@ static size_t parse_block(Matcher*m,const uint8_t*src,size_t n){
         int lazyran=0;
         if(take && ml<g_lazy && ip+13<=n){
             size_t ml2=0,off2=0;
-            int nm2=g_use_bt4 ? bt4_search(m,src,n,ip+1,rd32(src+ip+1),cl,cd,32)
+            int nm2=g_accel ? linked_search(m,src,n,ip+1,cl,cd,32) : g_use_bt4 ? bt4_search(m,src,n,ip+1,rd32(src+ip+1),cl,cd,32)
                               : chain_search(m,src,n,ip+1,rd32(src+ip+1),cl,cd,32);
             if(nm2>0){ ml2=cl[nm2-1]; off2=cd[nm2-1]; }
             lazyran=1;                        /* ip+1 已经被插进树里 */
@@ -711,7 +785,7 @@ static size_t parse_block(Matcher*m,const uint8_t*src,size_t n){
             uint32_t distv=(uint32_t)off-1;
             int effk=rep_find(rep,distv);
             int predk=(repk>=0)?repk:-1;
-            if(predk!=effk) InterlockedIncrement(&g_rep_mismatch);
+            if(predk!=effk && !g_accel) InterlockedIncrement(&g_rep_mismatch);
             rep_update(rep,distv);
             size_t ll=ip-anchor;
             if(ns==m->seqcap){
@@ -730,7 +804,8 @@ static size_t parse_block(Matcher*m,const uint8_t*src,size_t n){
             /* BT4 的插入就是查找，匹配内部每个位置都要走一次下降 —— 这正是贪心路径
              * 慢 3 倍的来源，所以 L1/L2 走哈希链，插入只要两次写。
              * 惰性探测已经插过 ip+1 的情况要跳过，否则会重复插入把树/链带歪 */
-            if(g_use_bt4){
+            if(g_accel){ /* Already linked. */ }
+            else if(g_use_bt4){
                 for(size_t k=ip+1+lazyran;k<end && k+4<=n;k++)
                     bt4_search(m,src,n,k,rd32(src+k),cl,cd,1);
             }else{
@@ -963,30 +1038,33 @@ static uint32_t rtree_price(const uint16_t*pr,int nb,uint32_t v){
     for(int i=0;i<nb;i++){ uint32_t b=(v>>i)&1; p+=b?BP1(pr[sym]):BP0(pr[sym]); sym=(sym<<1)|b; }
     return p;
 }
-static uint32_t len_price_of(const LenModel*lm,uint32_t len0,uint32_t ps){
-    uint32_t p;
-    if(len0<8)  { p=BP0(lm->choice); return p+tree_price(lm->low[ps],3,len0); }
-    if(len0<16) { p=BP1(lm->choice)+BP0(lm->choice2); return p+tree_price(lm->mid[ps],3,len0-8); }
-    {
-        uint32_t t=len0-16;
-        p=BP1(lm->choice)+BP1(lm->choice2);
-        if(t<256){ p+=BP0(lm->escBit); return p+tree_price(lm->high,8,t); }
-        { uint32_t b=nbits32(t),k=b-7; return p+BP1(lm->escBit)+tree_price(lm->esc,5,k)+b*16; }
+/* Traverse a complete probability tree once. Each pair of children
+   shares the parent's price; no approximation of the legacy prices. */
+static void fill_leaves(uint32_t *out,const uint16_t *pr,int leaves,uint32_t price){
+    uint32_t node[256];
+    node[1]=price;
+    for(int i=1;i<leaves/2;i++){
+        node[i*2]=node[i]+BP0(pr[i]);
+        node[i*2+1]=node[i]+BP1(pr[i]);
+    }
+    for(int i=leaves/2;i<leaves;i++){
+        out[i*2-leaves]=node[i]+BP0(pr[i]);
+        out[i*2-leaves+1]=node[i]+BP1(pr[i]);
     }
 }
 static void opt_fill_prices(OptCtx*oc,const Model*md){
-    for(int c=0;c<(1<<LIT_BITS);c++){
-        const uint16_t*pr=md->lit+0x300*c;
-        for(int j=0;j<256;j++){
-            uint32_t sym=(uint32_t)j|0x100,p=0;
-            do { p+=((sym>>7)&1)?BP1(pr[sym>>8]):BP0(pr[sym>>8]); sym<<=1; } while(sym<0x10000);
-            oc->lit_price[c][j]=p;
+    for(int c=0;c<(1<<LIT_BITS);c++) fill_leaves(oc->lit_price[c],md->lit+0x300*c,256,0);
+    for(int r=0;r<2;r++){
+        const LenModel *lm=&md->len[r];
+        uint32_t a=BP1(lm->choice),b=a+BP1(lm->choice2);
+        for(int ps=0;ps<(1<<POS_BITS);ps++){
+            uint32_t *p=oc->len_price[r][ps];
+            fill_leaves(p,lm->low[ps],8,BP0(lm->choice));
+            fill_leaves(p+8,lm->mid[ps],8,a+BP0(lm->choice2));
+            if(!ps) fill_leaves(p+16,lm->high,256,b+BP0(lm->escBit));
+            else memcpy(p+16,oc->len_price[r][0]+16,256*sizeof(*p));
         }
     }
-    for(int r=0;r<2;r++)
-        for(int ps=0;ps<(1<<POS_BITS);ps++)
-            for(int l=0;l<LENSYM;l++)
-                oc->len_price[r][ps][l]=len_price_of(&md->len[r],(uint32_t)l,(uint32_t)ps);
     for(int ls=0;ls<4;ls++)
         for(int s=0;s<64;s++) oc->slot_price[ls][s]=tree_price(md->posSlot[ls],6,(uint32_t)s);
     for(int ls=0;ls<4;ls++)
@@ -1019,6 +1097,8 @@ static uint32_t opt_rep_price(const Model*md,uint32_t st,uint32_t ps,uint32_t k)
 
 static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,uint8_t*dst,size_t cap){
     if(n<64||cap<64) return 0;
+    unsigned minlen=g_accel?2:4;
+    if(g_accel)memset(m->head,0,(1u<<17)*sizeof(uint32_t));
     if((uint64_t)m->base+g_bsz>0xFFFFFFFFull){ memset(m->head,0,sizeof(uint32_t)*g_hsize); m->base=0; }
     else m->base+=g_bsz;
     Model*md=&m->model;
@@ -1031,8 +1111,8 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
 
     while(pos+12<=n && !c.err){
         size_t avail=n-pos-4; if(avail>NUMOPT) avail=NUMOPT;   /* 留 4 字节：DP 内 rd32(src+q) 不越界 */
-        if(avail<MINMATCH+1) break;
-        if(pos>=next_fill){ opt_fill_prices(oc,md); next_fill=pos+PRICE_REFRESH; }
+        if(avail<minlen+1) break;
+        if(pos>=next_fill){ opt_fill_prices(oc,md); next_fill=pos+(g_accel?8192:PRICE_REFRESH); }
 
         Opt*opt=oc->opt;
         for(size_t i=0;i<=avail;i++) opt[i].price=PRICE_INF;
@@ -1041,14 +1121,53 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
 
         for(size_t p=0;p<avail;p++){
             size_t q=pos+p;
+            if(g_accel && q+32<n){
+                uint32_t next=m->prev[q+32];
+                if(next && next<=q+32){
+                    __builtin_prefetch(src+next-1);
+                    __builtin_prefetch(m->prev+next-1);
+                }
+                __builtin_prefetch(m->head+(rd32(src+q+20)&65535),1);
+            }
             /* 每个位置都必须插进树里，所以查找不能被 price 不可达跳过 */
-            int nm=bt4_search(m,src,n,q,rd32(src+q),ml,mdst,MAXCAND);
+            int nm=g_accel?linked_search(m,src,n,q,ml+2,mdst+2,MAXCAND-2):bt4_search(m,src,n,q,rd32(src+q),ml,mdst,MAXCAND);
+            uint32_t *lp=ml,*dp0=mdst;
+            if(g_accel){
+                uint32_t v=rd32(src+q),h2=v&65535,h3=65536+(((v&0xffffffu)*0x9e3779b1u)>>16);
+                uint32_t s2=m->head[h2],s3=m->head[h3];
+                m->head[h2]=m->head[h3]=(uint32_t)q+1;
+                int r=2;
+                if(s3 && q-s3+1<=131072 && !((rd32(src+s3-1)^v)&0xffffffu)){
+                    ml[--r]=3;mdst[r]=(uint32_t)(q-s3+1);
+                }
+                if(s2 && q-s2+1<=512){
+                    ml[--r]=2;mdst[r]=(uint32_t)(q-s2+1);
+                }
+                lp+=r;dp0+=r;nm+=2-r;
+            }
             Opt*o=&opt[p];
             if(o->price==PRICE_INF) continue;
             uint32_t st=o->state, ps=(uint32_t)(q&POS_MASK);
+            /* The GPU already indexed skipped positions. Collapse a long
+               match into one transition instead of pricing every prefix. */
+            if(g_accel && nm && lp[nm-1]>=(g_level>=5?36u:32u) && avail-p>=(g_level>=5?36u:32u)){
+                uint32_t L=lp[nm-1],dist=dp0[nm-1]-1;
+                if(L>avail-p) L=(uint32_t)(avail-p);
+                int rk=rep_find(o->reps,dist);
+                Opt *t=&opt[p+L];
+                uint32_t pr=o->price+BP1(md->isMatch[st][ps])+
+                    oc->len_price[rk>=0][ps][L-2]+(rk<0?
+                    BP0(md->isRep[st])+opt_dist_price(oc,dist,3):opt_rep_price(md,st,ps,(uint32_t)rk));
+                if(pr<t->price){
+                    t->price=pr; t->prev=(uint16_t)p; t->len=L; t->dist=dist+1;
+                    t->repk=(uint8_t)(rk+1); t->state=(uint8_t)(rk>=0?st_rep(st):st_match(st));
+                    memcpy(t->reps,o->reps,sizeof(t->reps)); rep_update(t->reps,dist);
+                }
+                p+=L-1; continue;
+            }
 
             {   /* 字面量 */
-                uint32_t ctx=(q>0?src[q-1]:0)>>(8-LIT_BITS);
+                uint32_t ctx=g_accel?(uint32_t)(q&7):(uint32_t)(q>0?src[q-1]:0)>>(8-LIT_BITS);
                 uint32_t pr=o->price+BP0(md->isMatch[st][ps])+oc->lit_price[ctx][src[q]];
                 Opt*t=&opt[p+1];
                 if(pr<t->price){ t->price=pr; t->len=1; t->dist=0; t->repk=0;
@@ -1058,20 +1177,31 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
             }
             {   /* rep 匹配：距离已知，只需 2~4 bit */
                 uint32_t mp=o->price+BP1(md->isMatch[st][ps]);
+                /* Mode 2 has always supported a one-byte repeat at rep0.
+                   Include that transition in the accelerated parser. */
+                if(g_accel && q>o->reps[0] && src[q]==src[q-o->reps[0]-1]){
+                    uint32_t pr=mp+BP1(md->isRep[st])+BP0(md->isRepG0[st])+BP0(md->isRep0Long[st][ps]);
+                    Opt *t=&opt[p+1];
+                    if(pr<t->price){
+                        t->price=pr; t->len=1; t->dist=o->reps[0]+1; t->repk=1;
+                        t->state=(uint8_t)st_short(st); t->prev=(uint16_t)p;
+                        memcpy(t->reps,o->reps,sizeof(t->reps));
+                    }
+                }
                 for(uint32_t k=0;k<4;k++){
                     size_t d=(size_t)o->reps[k]+1;
                     if(d>q) continue;
                     /* 长度上限取 LEN_CAP：价格表只覆盖到 272，再长也用不上；
                      * 不设上限的话，重复数据上每个位置都要重扫几千字节，退化成二次复杂度 */
                     size_t l=match_len_cap(src,n,q,d,g_lencap);
-                    if(l<MINMATCH) continue;
+                    if(l<minlen) continue;
                     if(l>avail-p) l=avail-p;
-                    if(l<MINMATCH) continue;
+                    if(l<minlen) continue;
                     uint32_t rp=mp+opt_rep_price(md,st,ps,k);
                     size_t cap=(l>g_lencap)?g_lencap:l;
-                    for(size_t L=MINMATCH;L<=cap+(l>g_lencap?1:0);L++){
+                    for(size_t L=minlen;L<=cap+(l>g_lencap?1:0);L++){
                         size_t LL=(L>cap)?l:L;          /* 超出价格表的长匹配只试全长 */
-                        uint32_t li=(uint32_t)(LL-MINMATCH);
+                        uint32_t li=(uint32_t)(LL-minlen);
                         uint32_t pr=rp+oc->len_price[1][ps][li<LENSYM?li:LENSYM-1];
                         Opt*t=&opt[p+LL];
                         if(pr<t->price){ t->price=pr; t->len=(uint32_t)LL; t->dist=(uint32_t)d;
@@ -1090,19 +1220,21 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
             }
             if(nm>0){   /* 普通匹配：候选按长度严格递增（链从近到远遍历），所以长度 L 的最便宜距离
                         * 就是"第一个长度 ≥ L 的候选"。每种长度只试一次即可；原来每个候选都从
-                        * MINMATCH 扫到自己的长度，工作量是 Σ(ml[j]-3)，改后是 ml[last]-3。
+                        * minlen 扫到自己的长度，工作量是 Σ(lp[j]-3)，改后是 lp[last]-3。
                         * 这一处就是档位 5 比贪心慢 50 倍的主因。 */
                 uint32_t mp=o->price+BP1(md->isMatch[st][ps])+BP0(md->isRep[st]);
-                size_t prevLen=MINMATCH-1;
+                size_t prevLen=minlen-1;
                 for(int j=0;j<nm;j++){
-                    size_t l=ml[j]; uint32_t d=mdst[j];
+                    size_t l=lp[j]; uint32_t d=dp0[j];
                     if(l>avail-p) l=avail-p;
                     if(l<=prevLen) continue;              /* 被窗口截断后不再产生新长度 */
                     uint32_t dp[4];
-                    for(int ls=0;ls<4;ls++) dp[ls]=opt_dist_price(oc,d-1,(uint32_t)ls);
+                    unsigned first=(unsigned)(prevLen+1-minlen),last=(unsigned)(l-minlen);
+                    for(unsigned ls=first<3?first:3;ls<=(last<3?last:3);ls++)
+                        dp[ls]=opt_dist_price(oc,d-1,ls);
                     size_t cap=(l>g_lencap)?g_lencap:l;
                     for(size_t L=prevLen+1;L<=cap;L++){
-                        uint32_t li=(uint32_t)(L-MINMATCH);
+                        uint32_t li=(uint32_t)(L-minlen);
                         uint32_t pr=mp+oc->len_price[0][ps][li<LENSYM?li:LENSYM-1]+dp[li<3?li:3];
                         Opt*t=&opt[p+L];
                         if(pr<t->price){ t->price=pr; t->len=(uint32_t)L; t->dist=d; t->repk=0;
@@ -1111,7 +1243,7 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
                                          t->reps[1]=o->reps[0]; t->reps[0]=d-1; }
                     }
                     if(l>cap){                            /* 超出价格表的长匹配：只试全长 */
-                        uint32_t li=(uint32_t)(l-MINMATCH);
+                        uint32_t li=(uint32_t)(l-minlen);
                         uint32_t pr=mp+oc->len_price[0][ps][li<LENSYM?li:LENSYM-1]+dp[li<3?li:3];
                         Opt*t=&opt[p+l];
                         if(pr<t->price){ t->price=pr; t->len=(uint32_t)l; t->dist=d; t->repk=0;
@@ -1140,12 +1272,19 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
             if(L==1 && seqrep[i]==0){
                 rce_bit(&c,&md->isMatch[state][ps],0);
                 { int useMb=(state>=7 && pos>rep[0]);
-                  lit_enc(&c,md->lit,pos>0?src[pos-1]:0,src[pos],useMb?src[pos-rep[0]-1]:0,useMb); }
+                  lit_enc(&c,md->lit,g_accel?(uint8_t)(pos<<5):pos>0?src[pos-1]:0,src[pos],useMb?src[pos-rep[0]-1]:0,useMb); }
                 state=st_lit(state); pos++;
                 continue;
             }
+            if(L==1){
+                rce_bit(&c,&md->isMatch[state][ps],1);
+                rce_bit(&c,&md->isRep[state],1);
+                rce_bit(&c,&md->isRepG0[state],0);
+                rce_bit(&c,&md->isRep0Long[state][ps],0);
+                state=st_short(state); pos++; continue;
+            }
             {
-                uint32_t len0=L-MINMATCH;
+                uint32_t len0=L-minlen;
                 rce_bit(&c,&md->isMatch[state][ps],1);
                 if(seqrep[i]==0){
                     uint32_t dist=seqdist[i]-1;
@@ -1182,12 +1321,12 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
 #endif
         rce_bit(&c,&md->isMatch[state][ps],0);
         { int useMb=(state>=7 && pos>rep[0]);
-          lit_enc(&c,md->lit,pos>0?src[pos-1]:0,src[pos],useMb?src[pos-rep[0]-1]:0,useMb); }
+          lit_enc(&c,md->lit,g_accel?(uint8_t)(pos<<5):pos>0?src[pos-1]:0,src[pos],useMb?src[pos-rep[0]-1]:0,useMb); }
         state=st_lit(state); pos++;
     }
     rce_flush(&c);
     if(c.err||pos!=n) return 0;
-    dst[0]=2; put32(dst+1,0); put32(dst+5,0);   /* 解码端自终止，nseq/trail 不再需要 */
+    dst[0]=g_accel?5:2; put32(dst+1,0); put32(dst+5,0);   /* 解码端自终止，nseq/trail 不再需要 */
     return 9+c.op;
 }
 
@@ -1260,7 +1399,8 @@ static size_t encode_block_rc(Matcher*m,const uint8_t*src,size_t n,uint8_t*dst,s
 
 static int decode_block_rc(const uint8_t*src,size_t sn,uint8_t*dst,size_t dn){
     /* 自终止：一直读符号直到填满 dn。头部 nseq/trail 仅作兼容保留，不再参与解码。 */
-    if(sn<14||src[0]!=2) return -1;
+    if(sn<14||(src[0]!=2&&src[0]!=5)) return -1;
+    unsigned minlen=src[0]==5?2:4;
     Model md; model_init(&md);
     RCD d; rcd_init(&d,src+9,sn-9);
     if(d.err) return -1;
@@ -1271,7 +1411,7 @@ static int decode_block_rc(const uint8_t*src,size_t sn,uint8_t*dst,size_t dn){
         if(d.err) return -1;
         if(!rcd_bit(&d,&md.isMatch[state][ps])){
             int useMb=(state>=7 && pos>rep[0]);
-            dst[pos]=lit_dec(&d,md.lit,pos>0?dst[pos-1]:0,useMb?dst[pos-rep[0]-1]:0,useMb);
+            dst[pos]=lit_dec(&d,md.lit,src[0]==5?(uint8_t)(pos<<5):pos>0?dst[pos-1]:0,useMb?dst[pos-rep[0]-1]:0,useMb);
 #ifdef ZDBG
             fprintf(stderr,"D %llu 1 0 0 st=%u b=%u\n",(unsigned long long)pos,state,dst[pos]);
 #endif
@@ -1281,7 +1421,7 @@ static int decode_block_rc(const uint8_t*src,size_t sn,uint8_t*dst,size_t dn){
         uint32_t len0,dist;
         if(!rcd_bit(&d,&md.isRep[state])){
             len0=len_dec(&d,&md.len[0],ps);
-            if(len0==0xFFFFFFFFu||(uint64_t)len0+MINMATCH>dn){ DBG("len0 bad pos=%llu len0=%u dn=%llu\n",(unsigned long long)pos,len0,(unsigned long long)dn); return -1; }
+            if(len0==0xFFFFFFFFu||(uint64_t)len0+minlen>dn){ DBG("len0 bad pos=%llu len0=%u dn=%llu\n",(unsigned long long)pos,len0,(unsigned long long)dn); return -1; }
             dist=dist_dec(&d,&md,len0<3?len0:3);
             for(int k=3;k>0;k--) rep[k]=rep[k-1];
             rep[0]=dist;
@@ -1305,15 +1445,15 @@ static int decode_block_rc(const uint8_t*src,size_t sn,uint8_t*dst,size_t dn){
                 for(uint32_t k=ri;k>0;k--) rep[k]=rep[k-1];
                 rep[0]=dv;
             }
-            if((uint64_t)len0+MINMATCH>dn){ DBG("rep len0 bad pos=%llu len0=%u\n",(unsigned long long)pos,len0); return -1; }
+            if((uint64_t)len0+minlen>dn){ DBG("rep len0 bad pos=%llu len0=%u\n",(unsigned long long)pos,len0); return -1; }
             dist=rep[0];
             state=st_rep(state);
         }
-        uint32_t ml=len0+MINMATCH;
+        uint32_t ml=len0+minlen;
 #ifdef ZDBG
         fprintf(stderr,"D %llu %u %u %u st=%u b=0\n",(unsigned long long)pos,ml,dist,0u,state);
 #endif
-        if(dist+1>pos){ DBG("dist too far pos=%llu dist=%u state=%u\n",(unsigned long long)pos,dist,state); return -1; }
+        if(dist>=pos){ DBG("dist too far pos=%llu dist=%u state=%u\n",(unsigned long long)pos,dist,state); return -1; }
         if(pos+ml>dn){ DBG("match overrun pos=%llu ml=%u dn=%llu\n",(unsigned long long)pos,ml,(unsigned long long)dn); return -1; }
         copy_match(dst,pos,(size_t)dist+1,ml);
         pos+=ml;
@@ -1633,7 +1773,7 @@ static uint8_t*build_header(uint32_t*H){
     if(total>MAXHDR){ free(u8); return NULL; }
     uint8_t*h=(uint8_t*)malloc(total);
     if(!h){ free(u8); return NULL; }
-    memcpy(h,"ZPK2",4);
+    memcpy(h,g_accel?"ZPG1":"ZPK2",4);
     put32(h+4,(uint32_t)g_f.n); put32(h+8,(uint32_t)g_d.n);
     put32(h+12,(uint32_t)total); put32(h+16,g_bsz);
     size_t p=20;
@@ -1685,6 +1825,21 @@ static void bcj_apply(uint8_t*d,size_t n,int enc){
         mask=(mask<<1)&7u;
         i++;
     }
+}
+/* Extensionless executable streams can be embedded in backup images.
+   A high frequency of E8/E9 with a sign-extended near displacement is
+   stronger evidence than just many zero bytes. */
+static int looks_x86(const uint8_t *src,size_t n){
+    if(n<65536) return 0;
+    unsigned calls=0,near_count=0;
+    for(unsigned k=0;k<32;k++){
+        size_t base=k*(n-1028)/32;
+        for(size_t i=base;i<base+1024;i++) if((src[i]&0xfe)==0xe8){
+            calls++;
+            near_count+=src[i+4]==0 || src[i+4]==255;
+        }
+    }
+    return near_count>=160 && near_count*10>calls*6;
 }
 static void bcj_encode(uint8_t*d,size_t n){ bcj_apply(d,n,1); }
 static void bcj_decode(uint8_t*d,size_t n){ bcj_apply(d,n,0); }
@@ -1777,8 +1932,10 @@ static int find_file(uint64_t fo){
 
 /* 这个块里机器码占比过半就套 BCJ。文件已经按内容类别聚过，块基本是同质的。 */
 static unsigned char *g_fcode=NULL,*g_bfilt=NULL;
+static uint64_t frame_start(long k);
+static uint32_t frame_size(long k);
 static int block_is_code(long k){
-    uint64_t off=(uint64_t)k*g_bsz, end=off+g_bsz;
+    uint64_t off=frame_start(k), end=off+frame_size(k);
     uint64_t code=0,tot=0;
     if(off<g_hdrlen){
         uint64_t left=g_hdrlen-off;
@@ -1798,8 +1955,38 @@ static int block_is_code(long k){
 }
 
 /* 第 k 块 = 数据流 [k*BSZ, (k+1)*BSZ) */
+typedef struct { uint64_t start; uint32_t size; } Cut;
+static Cut *cuts;
+static uint32_t frame_size(long k){return cuts?cuts[k].size:g_bsz;}
+static uint64_t frame_start(long k){ return cuts?cuts[k].start:(uint64_t)k*g_bsz; }
+/* Keep large dissimilar files separate, balance the last two parts, coalesce
+   small inputs. The archive header already records each frame's exact size. */
+static int make_cuts(void){
+    size_t cap=(size_t)g_nblocks*5+4;
+    if(cap>LONG_MAX || !(cuts=malloc(cap*sizeof(Cut)))) return 0;
+    uint64_t origin=0;
+    long k=0;
+    for(int i=0;i<=g_f.n;i++){
+        uint64_t end=i==g_f.n ? g_total : g_hdrlen+g_fstart[i], length=end-origin;
+        if(i!=g_f.n && (length<g_bsz/4 || (length<g_bsz && g_f.sz[i]<g_bsz/4))) continue;
+        if(!length) continue;
+        uint64_t count=(length+g_bsz-1)/g_bsz;
+
+        if((uint64_t)k+count>cap) return 0;
+        for(uint64_t j=0;j<count;j++){
+            uint32_t s=(uint32_t)((end-origin)/(count-j));
+            if(j+1<count) s&=~(uint32_t)7;
+            cuts[k++]=(Cut){origin,s};
+            origin+=s;
+        }
+    }
+    g_nblocks=k;
+    return k>0 && origin==g_total;
+}
+
 static int read_block(RCache*cache,long k,uint8_t*buf,size_t cap,size_t*outn){
-    uint64_t off=(uint64_t)k*g_bsz;
+    uint64_t off=frame_start(k);
+    if(cuts) cap=cuts[k].size;
     size_t used=0;
     if(off<g_hdrlen){
         uint64_t left=g_hdrlen-off;
@@ -1861,6 +2048,12 @@ static DWORD WINAPI reader(LPVOID p){
     return 0;
 }
 
+static uint32_t crc_stream(uint32_t crc,const uint8_t *p,size_t n);
+static int new_codec(const uint8_t *src,size_t sn,int bwt){
+    return bwt ? sn>=4 && !memcmp(src,"ZBW3",4) :
+                 sn && src[0]>=4 && src[0]<=6;
+}
+
 static DWORD WINAPI worker(LPVOID p){
     Matcher*m=(Matcher*)p;
     OptCtx*oc=NULL;
@@ -1885,25 +2078,123 @@ static DWORD WINAPI worker(LPVOID p){
         size_t rl=b->rl;
         int filt=g_bfilt?g_bfilt[idx]:0;
         LeaveCriticalSection(&g_cs);
+        double tbeg=g_bwtlog?qnow():0;
+        if(g_accel && !filt) filt=looks_x86(b->raw,rl);
         if(filt) bcj_encode(b->raw,rl);          /* 就地过滤，失败回落存原始数据时也一致 */
 
 #ifdef ZPROF
         int64_t pc0=ptk();
 #endif
-        size_t cl;
-        if(g_use_opt && oc) cl=encode_block_opt(m,oc,b->raw,rl,b->cmp,g_cmpcap);
-        else if(g_use_rc)   cl=encode_block_rc(m,b->raw,rl,b->cmp,g_cmpcap);
-        else                 cl=encode_block(m,b->raw,rl,b->cmp,g_cmpcap);
+        size_t cl=0;
+        int predicted=0,raw_fast=0,accelerated_bwt=0;
+        if(g_accel){
+            uint64_t block_off=frame_start(idx);
+            size_t start=(size_t)((g_hdrlen-block_off)&7u);
+            if(block_off<g_hdrlen && g_hdrlen-block_off<=65535)
+                start=(size_t)(g_hdrlen-block_off);
+            int failed=0;
+            cl=zg_predict(g_device,b->raw,rl,start,b->cmp,&failed);
+            if(failed && g_accel==GPU_STRICT){
+                fprintf(stderr,"GPU prediction failed validation\n");
+                pack_fail(); free(oc); free(bwtbuf); return 0;
+            }
+            if(failed) InterlockedIncrement(&g_fallback);
+            if(cl){ predicted=1; InterlockedIncrement(&g_predicted); }
+            else if((g_level<3 || rl<16384) && rl>=16 && !prepare_links(m,b->raw,rl,&raw_fast)){
+                fprintf(stderr,"GPU match generation failed or out of memory\n");
+                pack_fail(); free(oc); free(bwtbuf); return 0;
+            }
+            if(raw_fast) InterlockedIncrement(&g_raw_fast);
+        }
+        if(g_accel && g_level>=3 && !cl && !raw_fast && rl>=16384){
+            unsigned profile[6];
+            if(!m->prev) m->prev=malloc((size_t)g_bsz*4);
+            int hw=g_device && m->prev && zg_features(g_device,b->raw,rl,profile,(uint16_t*)m->prev);
+            if(!hw){
+                if(g_accel==GPU_STRICT){pack_fail();free(oc);free(bwtbuf);return 0;}
+                if(g_accel==GPU_AUTO && g_device)InterlockedIncrement(&g_fallback);
+                zg_features(NULL,b->raw,rl,profile,NULL);
+            }
+            if(profile[4]){
+                cl=zcm_spatial(b->raw,rl,b->cmp,rl,profile[4],hw?(uint16_t*)m->prev:NULL);
+                if(!cl && hw){
+                    size_t retry=zcm_spatial(b->raw,rl,b->cmp,rl,profile[4],NULL);
+                    if(retry){
+                        if(g_accel==GPU_STRICT){pack_fail();free(oc);free(bwtbuf);return 0;}
+                        InterlockedIncrement(&g_fallback);cl=retry;
+                    }
+                }
+            }
+            /* Strong short contexts suit BWT. Avoid paying for two full
+               encodes on the same block. The cheaper L3 uses it on
+               numeric streams only. File names never enter this model. */
+            if(!cl && !g_no_bwt && (profile[2]>rl/5 ||
+                    (g_level!=3 && profile[0]>rl*97/100 && profile[1]>rl/2 && profile[2]<rl/14))){
+                int permit=0;
+                if(g_bwt_permits>0){
+                    EnterCriticalSection(&g_cs);
+                    while(g_bwt_inuse>=g_bwt_permits && !g_abort)
+                        SleepConditionVariableCS(&g_cv_bwt,&g_cs,20);
+                    if(!g_abort){ g_bwt_inuse++; permit=1; }
+                    LeaveCriticalSection(&g_cs);
+                }
+                if(!g_abort)cl=zfuse_bwt_encode3(b->raw,rl,b->cmp,rl);
+                if(permit){
+                    EnterCriticalSection(&g_cs); g_bwt_inuse--;
+                    WakeConditionVariable(&g_cv_bwt); LeaveCriticalSection(&g_cs);
+                }
+                if(cl) accelerated_bwt=1;
+            }
+            if(!cl && g_level>=4 && profile[5] && !filt && profile[3]<rl/100)cl=zcm_record(b->raw,rl,b->cmp,profile[5]);
+            if(!cl && (g_level==3 || (profile[0]<rl/2 && !filt))){
+                if(!prepare_links(m,b->raw,rl,&raw_fast)){pack_fail();free(oc);free(bwtbuf);return 0;}
+                if(raw_fast)InterlockedIncrement(&g_raw_fast);
+                else cl=oc?encode_block_opt(m,oc,b->raw,rl,b->cmp,rl):encode_block_rc(m,b->raw,rl,b->cmp,rl);
+            }
+            if(!cl && g_level>=4 && !raw_fast)cl=zcm_encode(b->raw,rl,b->cmp,rl);
+            if(g_bwtlog)fprintf(stderr,"ROUTE block=%ld size=%zu elapsed=%.4f mode=%d coded=%zu\n",idx,rl,qnow()-tbeg,accelerated_bwt?10:cl?b->cmp[0]:0,cl);
+            if(g_bwtlog)fprintf(stderr,"PROFILE %ld %u %u %u %u %u %u %d\n",idx,profile[0],profile[1],profile[2],profile[3],profile[4],profile[5],accelerated_bwt);
+            if(!cl) cl=rl;
+
+        }
+        int bwt_first=0, lz_only=0;
+        if(g_use_bwt && g_accel && !cl && !raw_fast && rl>=65536){
+            int plain=0,zeros=0,hits=0,longs=0,alpha=0,high=0;
+            for(unsigned t=0;t<8192;t++){
+                size_t x=(rl-128)*t/8192;
+                uint8_t c=b->raw[x];
+                plain+=((c>=32 && c<=126)||c==9||c==10||c==13);
+                zeros+=c==0; alpha+=((c|32)>='a'&&(c|32)<='z'); high+=c>127;
+                uint32_t a=m->prev[x];
+                if(a && a<=x && rd32(b->raw+x)==rd32(b->raw+a-1)){
+                    hits++; longs+=!memcmp(b->raw+x,b->raw+a-1,32);
+                }
+            }
+            /* Prefer sorting for text with many distinct short phrases and
+               digit tables. Machine code with many zero bytes and repeated
+               long sequences tends to benefit most from the LZ parse. */
+            bwt_first=(hits>6144 && longs<400 && zeros<256) ||
+                      (plain>7168 && alpha<1024 && hits>7168 && longs<3072);
+            lz_only=filt || (zeros>=1536 && zeros<4096 && plain<5120 && longs>=160);
+            if(g_bwtlog) fprintf(stderr,"CLASS %ld %d %d %d %d %d %d\n",idx,plain,zeros,hits,longs,alpha,high);
+        }
+        
+        if(bwt_first) cl=rl;
+        if(!cl && !raw_fast){
+            if(g_use_opt && oc) cl=encode_block_opt(m,oc,b->raw,rl,b->cmp,g_cmpcap);
+            else if(g_use_rc)   cl=encode_block_rc(m,b->raw,rl,b->cmp,g_cmpcap);
+            else                 cl=encode_block(m,b->raw,rl,b->cmp,g_cmpcap);
+        }
 #ifdef ZPROF
         PADD(g_tk_comp,ptk()-pc0);
 #endif
-        int stored=0,bwt=0,bwt_tried=0;
+        int stored=0,bwt=accelerated_bwt,bwt_tried=accelerated_bwt;
         uint64_t bwt_saved=0;
         size_t bcl=0;
         const char *skipwhy="";
         /* BWT 块模式：L4/L5 且 LZ77 已有正收益、原长在 64 KiB..16 MiB 时试。
          * 可压缩比上限直接收紧到 cl-1：只有严格更小才收，编码器提前止损。 */
-        if(g_use_bwt && cl>0 && cl<rl && rl>=65536 && rl<=(size_t)0x1000000){
+        if(g_use_bwt && !lz_only && !predicted && cl>0 && (cl<rl || bwt_first) && rl>=65536 && rl<=(size_t)0x1000000){
             size_t bcap=g_bsz+g_bsz/8+4096;
             if(!bwtbuf) bwtbuf=(uint8_t*)malloc(bcap);
             if(bwtbuf){
@@ -1917,7 +2208,8 @@ static DWORD WINAPI worker(LPVOID p){
                 if(!g_abort){
                     size_t lim=(cl>1)?(cl-1):0;
                     if(lim>bcap) lim=bcap;
-                    if(lim>=28) bcl=zfuse_bwt_encode(b->raw,rl,bwtbuf,lim);
+                    if(lim>=28) bcl=g_accel?zfuse_bwt_encode2(b->raw,rl,bwtbuf,lim):
+                                          zfuse_bwt_encode(b->raw,rl,bwtbuf,lim);
                     bwt_tried=1;
                 }
                 if(permit){ EnterCriticalSection(&g_cs); g_bwt_inuse--; WakeConditionVariable(&g_cv_bwt); LeaveCriticalSection(&g_cs); }
@@ -1925,17 +2217,27 @@ static DWORD WINAPI worker(LPVOID p){
         } else if(g_use_bwt){
             skipwhy = (cl==0||cl>=rl) ? "lz-fallback" : (rl<65536 ? "small" : "too-big");
         } else skipwhy="level";
+        if(bwt_first && !bcl && !g_abort){
+            cl=g_use_opt?encode_block_opt(m,oc,b->raw,rl,b->cmp,g_cmpcap)
+                        :encode_block_rc(m,b->raw,rl,b->cmp,g_cmpcap);
+        }
         if(getenv("ZBWTDBG") && bwt_tried)
             fprintf(stderr,"BLK rl=%zu lz=%zu lzratio=%.3f bwt=%zu bwtratio=%.3f %s\n",
                 rl,cl,(double)rl/(double)cl,bcl,bcl?((double)rl/(double)bcl):0.0,
                 (bcl>0&&bcl<cl)?"WIN":"-");
-        if(g_bwtlog)
+        if(g_bwtlog && !(g_accel && g_level>=3))
             fprintf(stderr,"BWTLOG blk=%ld rl=%zu lz=%zu bwt=%zu tried=%d win=%d skip=%s\n",
                     idx,rl,cl,bcl,bwt_tried,(bcl>0&&bcl<cl),skipwhy);
         if(bcl>0 && bcl<cl){
             memcpy(b->cmp,bwtbuf,bcl);
-            bwt_saved=(uint64_t)(cl-bcl);
+            bwt_saved=bwt_first?0:(uint64_t)(cl-bcl);
             cl=bcl; bwt=1;
+        }
+        /* In addition to the archive checks, new payloads verify the
+           exact decoded bytes before any inverse BCJ filter is applied. */
+        if(cl && cl<rl && new_codec(b->cmp,cl,bwt)){
+            if(cl+4>=rl)cl=rl;
+            else{put32(b->cmp+cl,~crc_stream(~0u,b->raw,rl));cl+=4;}
         }
         if(cl==0||cl>=rl){ memcpy(b->cmp,b->raw,rl); cl=rl; stored=1; bwt=0; }
 
@@ -2117,7 +2419,7 @@ static void sh_remove(ScoreHeap*h,int f){
 static int order_files(void){
     sort_files_by_ext();
     int n=g_f.n;
-    if(g_level<3||n<2) return 0;          /* 小窗口下相似度排序没有意义 */
+    if(g_accel||g_level<3||n<2) return 0;          /* 小窗口下相似度排序没有意义 */
     sim_gear_init();
 
     /* 1. 并行签名：线程数受用户线程上限约束（上限 MAXTHR），每线程至少 1 个文件 */
@@ -2280,6 +2582,53 @@ cleanup:
     return fail ? -1 : 0;
 }
 
+/* Plain enhanced archives start with ZPG1. Protect every header and
+   payload, including stored frames, against accidental changes. Encrypted
+   ZPK3 archives continue to use the existing per-frame authentication. */
+#if defined(__GNUC__) && defined(__x86_64__)
+#include <nmmintrin.h>
+__attribute__((target("sse4.2")))
+static uint32_t crc_hw(uint32_t crc,const uint8_t *p,size_t n){
+    while(n>=8){ crc=(uint32_t)_mm_crc32_u64(crc,rd64(p)); p+=8; n-=8; }
+    while(n--) crc=_mm_crc32_u8(crc,*p++);
+    return crc;
+}
+#endif
+static uint32_t crc_stream(uint32_t crc,const uint8_t *p,size_t n){
+#if defined(__GNUC__) && defined(__x86_64__)
+    if(__builtin_cpu_supports("sse4.2")) return crc_hw(crc,p,n);
+#endif
+    while(n--){
+        crc^=*p++;
+        for(int k=0;k<8;k++) crc=(crc>>1)^(0x82f63b78u & (0u-(crc&1u)));
+    }
+    return crc;
+}
+static uint32_t frame_check(uint32_t idx,const uint8_t *h,const uint8_t *p,size_t n){
+    return ~crc_stream(crc_stream(~idx,h,8),p,n);
+}
+static int decode_frame(const uint8_t *s,size_t sn,uint8_t *out,size_t n,int bwt){
+    if(sn==n){memcpy(out,s,n);return 0;}
+    if(!sn || sn>n)return -1;
+    int checked=new_codec(s,sn,bwt);
+    if(checked){
+        if(sn<=4)return -1;
+        sn-=4;
+    }
+    int err;
+    if(bwt)err=zfuse_bwt_decode(s,sn,out,n);
+    else switch(s[0]){
+        case 1: err=decode_block(s,sn,out,n);break;
+        case 2: case 5: err=decode_block_rc(s,sn,out,n);break;
+        case 3: err=zg_unpredict(s,sn,out,n);break;
+        case 4: err=zcm_decode(s,sn,out,n);break;
+        case 6: err=zcm_columns(s,sn,out,n);break;
+        default:return -1;
+    }
+    if(err || (checked && rd32(s+sn)!=~crc_stream(~0u,out,n)))return -1;
+    return 0;
+}
+
 static int run_pack(const wchar_t*wsrc,const wchar_t*wout,int nt,
                     const uint8_t*pw,size_t pwlen,uint32_t kdf_iters,int force){
     double t0=qnow();
@@ -2360,34 +2709,38 @@ static int run_pack(const wchar_t*wsrc,const wchar_t*wout,int nt,
     g_total=g_hdrlen+datatot;
     g_nblocks=(long)((g_total+g_bsz-1)/g_bsz);
     if(g_nblocks<1) g_nblocks=1;
+    if(g_accel && g_level>=3 && !make_cuts()){ fprintf(stderr,"out of memory for frame map\n"); return 1; }
 
     /* 并发、槽位按实际块数和内存预算收敛：小任务不再按满额申请 */
     long K=g_nblocks;
     int eff_nt=(nt>(int)K)?(int)K:nt; if(eff_nt<1) eff_nt=1;
-    int slots=eff_nt+2; if(slots>NBLK) slots=NBLK; if(slots>K) slots=(int)K; if(slots<1) slots=1;
+    int slots=(g_accel&&g_level>=3)?eff_nt*2:eff_nt+2; if(slots>NBLK) slots=NBLK; if(slots>K) slots=(int)K; if(slots<1) slots=1;
     size_t slot_per=(size_t)g_bsz+g_cmpcap;
-    size_t thr_per=(size_t)g_hsize*4 + (g_use_bt4? g_winsz*8 : g_winsz*4) + 16384*sizeof(Seq)
+    size_t thr_per=(size_t)g_hsize*4 + (g_accel? (size_t)g_bsz*4 : g_use_bt4? g_winsz*8 : g_winsz*4) + 16384*sizeof(Seq)
                    + (g_use_opt? sizeof(OptCtx) : 0) + (g_use_bwt? ((size_t)g_bsz+g_bsz/8+4096) : 0);
+    int adaptive=g_accel && g_level>=3;
+    if(adaptive && g_level>=4)thr_per+=(size_t)(56u<<20)+g_bsz;
     size_t budget=mem_budget_bytes();
+    size_t bwt_per=adaptive?(size_t)g_bsz*26+(2u<<20):(size_t)g_bsz*10+(2u<<20);
+    size_t reserve=adaptive && !g_no_bwt?bwt_per:0;
     size_t need=0;
     for(;;){
         need=(size_t)slots*slot_per + (size_t)eff_nt*thr_per;
-        if(need<=budget) break;
+        if(need+reserve<=budget) break;
         if(slots>eff_nt && slots>2){ slots--; continue; }
         if(eff_nt>1){ eff_nt--; if(slots>eff_nt+2) slots=eff_nt+2; continue; }
         break;
     }
     g_nslots=slots; g_bwt_permits=0; g_bwt_inuse=0;
-    if(g_use_bwt){
-        size_t bwt_per=(size_t)g_bsz*10 + (2u<<20);
+    if(g_use_bwt || reserve){
         size_t remain=budget>need? budget-need : 0;
         int permits=(int)(remain/bwt_per);
         if(permits<1) permits=1;
         if(permits>=eff_nt) permits=0;          /* 预算足够：不限 BWT 并发 */
         g_bwt_permits=permits;
     }
-    int bwt_workers=g_use_bwt? (g_bwt_permits? g_bwt_permits : eff_nt) : 0;
-    size_t est_peak=need + (size_t)bwt_workers*((size_t)g_bsz*10 + (2u<<20));
+    int bwt_workers=(g_use_bwt || reserve)? (g_bwt_permits? g_bwt_permits : eff_nt) : 0;
+    size_t est_peak=need + (size_t)bwt_workers*bwt_per;
     nt=eff_nt;
 
     g_fcode=(unsigned char*)malloc((size_t)(g_f.n?g_f.n:1));
@@ -2414,10 +2767,30 @@ static int run_pack(const wchar_t*wsrc,const wchar_t*wout,int nt,
     for(int k=0;k<nt;k++)
         if(!matcher_init(&ms[k])){ fprintf(stderr,"out of memory\n"); return 1; }
 
+    if(g_accel==GPU_AUTO || g_accel==GPU_STRICT){
+        if(g_accel==GPU_STRICT || g_total>=262144)
+            g_device=zg_open(g_bsz,g_adapter);
+        if(!g_device){
+            if(g_accel==GPU_STRICT){
+                fprintf(stderr,"required DirectCompute GPU unavailable\n");
+                return 1;
+            }
+            fprintf(stderr,"GPU: CPU fallback (small input or device unavailable)\n");
+        }else fprintf(stderr,"GPU: DirectCompute active\n");
+    }
     /* 全部写到同目录临时文件；完整写完才改名提交，失败/中断不碰已有目标 */
     HANDLE hout=CreateFileW(troot.p,GENERIC_WRITE,0,NULL,CREATE_NEW,
                              FILE_ATTRIBUTE_NORMAL|FILE_FLAG_SEQUENTIAL_SCAN,NULL);
     if(hout==INVALID_HANDLE_VALUE){ fprintf(stderr,"cannot create output\n"); return 1; }
+    int checked=g_accel && !g_encrypt;
+    if(checked){
+        DWORD w=0;
+        if(!WriteFile(hout,"ZPG1",4,&w,NULL) || w!=4){
+            CloseHandle(hout); DeleteFileW(troot.p);
+            zg_close(g_device,NULL); g_device=NULL;
+            return 1;
+        }
+    }
     if(g_encrypt){
         DWORD w=0;
         if(!WriteFile(hout,g_pack_hdr,ZFUSE_CRYPTO_HDR,&w,NULL)||w!=ZFUSE_CRYPTO_HDR){
@@ -2445,7 +2818,7 @@ static int run_pack(const wchar_t*wsrc,const wchar_t*wout,int nt,
     }
     if(spawn_err) pack_fail();
 
-    uint64_t outb=g_encrypt?ZFUSE_CRYPTO_HDR:0,done_raw=0; long blocks=0,stored=0;
+    uint64_t outb=g_encrypt?ZFUSE_CRYPTO_HDR:(checked?4:0),done_raw=0; long blocks=0,stored=0;
     double last_prog=qnow();
     for(;;){
         EnterCriticalSection(&g_cs);
@@ -2471,11 +2844,15 @@ static int run_pack(const wchar_t*wsrc,const wchar_t*wout,int nt,
 #endif
         if(!WriteFile(hout,hd,8,&w,NULL)||w!=8) g_abort=1;
         if(!g_abort && (!WriteFile(hout,cp,cl,&w,NULL)||w!=cl)) g_abort=1;
+        if(!g_abort && checked){
+            uint32_t check=frame_check((uint32_t)g_write_i,hd,cp,cl);
+            if(!WriteFile(hout,&check,4,&w,NULL)||w!=4) g_abort=1;
+        }
         if(!g_abort && g_encrypt && (!WriteFile(hout,b->tag,ZFUSE_CRYPTO_TAG,&w,NULL)||w!=ZFUSE_CRYPTO_TAG)) g_abort=1;
 #ifdef ZPROF
         PADD(g_tk_write,ptk()-pw0);
 #endif
-        outb+=8+(uint64_t)cl+(g_encrypt?ZFUSE_CRYPTO_TAG:0); blocks++; done_raw+=rl; if(st) stored++;
+        outb+=8+(uint64_t)cl+(g_encrypt?ZFUSE_CRYPTO_TAG:(checked?4:0)); blocks++; done_raw+=rl; if(st) stored++;
 
         {
             double tnow=qnow();
@@ -2491,6 +2868,7 @@ static int run_pack(const wchar_t*wsrc,const wchar_t*wout,int nt,
         }
         EnterCriticalSection(&g_cs);
         b->st=ST_EMPTY; g_write_i++;
+        if(g_accel && g_write_i==g_nblocks) WakeAllConditionVariable(&g_cv_work);
         WakeConditionVariable(&g_cv_slot);
         LeaveCriticalSection(&g_cs);
     }
@@ -2499,6 +2877,10 @@ static int run_pack(const wchar_t*wsrc,const wchar_t*wout,int nt,
     for(int k=0;k<nt;k++) if(hw[k]) WaitForSingleObject(hw[k],INFINITE);
     for(int k=0;k<rthr;k++) if(hr[k]) CloseHandle(hr[k]);
     for(int k=0;k<nt;k++) if(hw[k]){ CloseHandle(hw[k]); matcher_free(&ms[k]); }
+    if(g_device){
+        zg_close(g_device,&g_stats); g_device=NULL;
+        if(g_accel==GPU_STRICT && (!g_stats.inputs || g_stats.errors || g_fallback)) g_abort=1;
+    }
     if(!CloseHandle(hout)) g_abort=1;
     DeleteCriticalSection(&g_cs);
 
@@ -2516,16 +2898,25 @@ static int run_pack(const wchar_t*wsrc,const wchar_t*wout,int nt,
         DeleteFileW(troot.p);
         rc=1;
     }
-    free(ms); free(hw); free(hr); free(g_fstart); free(g_hdr);
+    free(ms); free(hw); free(hr); free(cuts);cuts=NULL;free(g_fstart); free(g_hdr);
     for(int i=0;i<g_nslots;i++){ free(g_b[i].raw); free(g_b[i].cmp); }
     int nf=g_f.n,nd=g_d.n;
     wl_free(&g_f); wl_free(&g_d);
 
     double dt=qnow()-t0;
+    if(g_accel){
+        fprintf(stderr,"ACCEL device=%s links=%llu delta=%llu predicted=%ld bypass=%ld fallback=%ld in=%llu back=%llu profiles=%llu spatial=%llu dispatch_io_s=%.6f\n",
+                g_stats.inputs?g_stats.name:"CPU",(unsigned long long)g_stats.links,
+                (unsigned long long)g_stats.sparse,g_predicted,g_raw_fast,g_fallback,
+                (unsigned long long)g_stats.bytes_in,(unsigned long long)g_stats.bytes_back,(unsigned long long)g_stats.profiles,(unsigned long long)g_stats.spatial,g_stats.device_s);
+    }
     if(g_json){
         if(rc==0)
-            printf("{\"v\":1,\"event\":\"finish\",\"op\":\"compress\",\"status\":\"ok\",\"files\":%d,\"dirs\":%d,\"bytes_in\":%llu,\"bytes_out\":%llu,\"time_s\":%.3f,\"threads\":%d,\"slots\":%d}\n",
-                   nf,nd,(unsigned long long)datatot,(unsigned long long)outb,dt,nt,g_nslots);
+            printf("{\"v\":1,\"event\":\"finish\",\"op\":\"compress\",\"status\":\"ok\",\"files\":%d,\"dirs\":%d,\"bytes_in\":%llu,\"bytes_out\":%llu,\"time_s\":%.3f,\"threads\":%d,\"slots\":%d,\"gpu_links\":%llu,\"gpu_delta\":%llu,\"gpu_fallback\":%ld,\"predict_blocks\":%ld,\"raw_fast\":%ld,\"gpu_tiles\":%llu,\"gpu_spatial\":%llu,\"gpu_in\":%llu,\"gpu_back\":%llu,\"gpu_io_s\":%.6f}\n",
+                   nf,nd,(unsigned long long)datatot,(unsigned long long)outb,dt,nt,g_nslots,
+                   (unsigned long long)g_stats.links,(unsigned long long)g_stats.sparse,
+                   g_fallback,g_predicted,g_raw_fast,(unsigned long long)g_stats.profiles,(unsigned long long)g_stats.spatial,
+                   (unsigned long long)g_stats.bytes_in,(unsigned long long)g_stats.bytes_back,g_stats.device_s);
         else
             printf("{\"v\":1,\"event\":\"finish\",\"op\":\"compress\",\"status\":\"error\"}\n");
         fflush(stdout);
@@ -2786,13 +3177,14 @@ static long   g_unext=0,g_uwidx=0;
 static int    g_uread_done=0,g_ureader_err=0,g_uabort=0;
 static size_t g_uinflight=0;
 static size_t g_ubudget=((size_t)1024<<20);       /* 在途缓冲预算：1 GiB */
-static int    g_uenc=0;
+static int    g_uenc=0,g_ucheck=0;
 static ZfCrypto g_ucrypto;
 static HANDLE g_uhin=INVALID_HANDLE_VALUE;
 
 static size_t ublk_charge(size_t rl,size_t cl,int bwt){
     size_t c=rl+cl+64;
-    if(bwt) c+=5*rl+(256u<<10);                   /* 逆 BWT：B(dn)+tt(4*(dn+1))+模型 */
+    if(!bwt && cl<rl && (g_ucheck||g_uenc))c+=(56u<<20)+rl;
+    if(bwt) c+=5*rl+(512u<<10);                   /* 逆 BWT：B(dn)+tt(4*(dn+1))+模型 */
     return c;
 }
 
@@ -2856,6 +3248,14 @@ static DWORD WINAPI u_reader(LPVOID p){
             }
             memcpy(b->hdr,fh,8);
             if(!ReadFile(g_uhin,b->cmp,clh,&rd,NULL)||rd!=clh){ u_reader_fail_slot(b,rl,clh,filt,bwt,charge); return 0; }
+            if(g_ucheck){
+                uint32_t check=0;
+                if(!ReadFile(g_uhin,&check,4,&rd,NULL)||rd!=4 ||
+                   check!=frame_check((uint32_t)idx,fh,b->cmp,clh)){
+                    fprintf(stderr,"frame checksum mismatch at %ld\n",idx);
+                    u_reader_fail_slot(b,rl,clh,filt,bwt,charge); return 0;
+                }
+            }
             if(g_uenc){
                 if(!ReadFile(g_uhin,b->tag,ZFUSE_CRYPTO_TAG,&rd,NULL)||rd!=ZFUSE_CRYPTO_TAG){ u_reader_fail_slot(b,rl,clh,filt,bwt,charge); return 0; }
             }
@@ -2898,13 +3298,7 @@ static DWORD WINAPI u_worker(LPVOID p){
             else zfuse_crypto_ctr(&g_ucrypto,(uint32_t)idx,b->cmp,b->cl);
         }
         if(!err){
-            if(b->cl==b->rl) memcpy(b->raw,b->cmp,b->rl);
-            else if(b->bwt){ if(zfuse_bwt_decode(b->cmp,b->cl,b->raw,b->rl)!=0) err=1; }
-            else {
-                int drc=(b->cmp[0]==2)?decode_block_rc(b->cmp,b->cl,b->raw,b->rl)
-                                      :decode_block(b->cmp,b->cl,b->raw,b->rl);
-                if(drc!=0) err=1;
-            }
+            if(decode_frame(b->cmp,b->cl,b->raw,b->rl,b->bwt)!=0)err=1;
         }
         if(!err && b->filt) bcj_decode(b->raw,b->rl);
 
@@ -2934,7 +3328,7 @@ static int run_unpack(const wchar_t*win,const wchar_t*wout,int nt,int force,int 
     memset(&sink,0,sizeof(sink));
     sink.hf=INVALID_HANDLE_VALUE; sink.cur=-1;
     memset(&g_ucrypto,0,sizeof(g_ucrypto));
-    g_uenc=0;
+    g_uenc=0; g_ucheck=0;
     stagep[0]=0;
 
     if(!root_set(&iroot,win)){ fprintf(stderr,"bad input path\n"); return 0; }
@@ -2943,7 +3337,7 @@ static int run_unpack(const wchar_t*win,const wchar_t*wout,int nt,int force,int 
                        FILE_ATTRIBUTE_NORMAL|FILE_FLAG_SEQUENTIAL_SCAN,NULL);
     if(g_uhin==INVALID_HANDLE_VALUE){ fprintf(stderr,"cannot open archive\n"); return 0; }
 
-    /* 容器识别：加密归档以 ZPK3 开头；其余一律按旧的 ZPK2 明文帧流处理 */
+    /* ZPK3 = protected, ZPG1 = checksummed, otherwise legacy frames. */
     {
         uint8_t pre[4]; DWORD rd=0;
         if(ReadFile(g_uhin,pre,4,&rd,NULL) && rd==4 && memcmp(pre,"ZPK3",4)==0){
@@ -2967,6 +3361,8 @@ static int run_unpack(const wchar_t*win,const wchar_t*wout,int nt,int force,int 
             if(r==-2){ fprintf(stderr,"wrong password (or archive header corrupted)\n"); CloseHandle(g_uhin); return 0; }
             if(r!=0){ fprintf(stderr,"bad encrypted archive\n"); CloseHandle(g_uhin); return 0; }
             g_uenc=1;
+        } else if(rd==4 && !memcmp(pre,"ZPG1",4)){
+            g_ucheck=1;
         } else {
             LARGE_INTEGER z; z.QuadPart=0;
             if(!SetFilePointerEx(g_uhin,z,NULL,FILE_BEGIN)){ fprintf(stderr,"cannot read archive\n"); CloseHandle(g_uhin); return 0; }
@@ -2988,6 +3384,10 @@ static int run_unpack(const wchar_t*win,const wchar_t*wout,int nt,int force,int 
         wroot=oroot;                       /* 仅用于 parse_header 的路径长度检查 */
     }
 
+    if(g_ucheck || g_uenc){
+        size_t bytes=mem_budget_bytes()/2;
+        g_ubudget=bytes>((size_t)3072<<20)?((size_t)3072<<20):bytes;
+    }
     memset(g_ub,0,sizeof(g_ub));
     InitializeCriticalSection(&g_ucs);
     InitializeConditionVariable(&g_ucv_work);
@@ -3019,14 +3419,15 @@ static int run_unpack(const wchar_t*win,const wchar_t*wout,int nt,int force,int 
 
             if(b->err){
                 if(b->err==2) fprintf(stderr,"authentication failed: archive modified or corrupted\n");
-                else if(first) fprintf(stderr,"bad or unsupported archive (this build reads ZPK2 only)\n");
+                else if(first) fprintf(stderr,"bad or unsupported archive (expected ZPK2, ZPK3 or ZPG1)\n");
                 err=1;
                 u_abort_all();
                 break;
             }
             rawp=b->raw; rl=b->rl;
             if(first){
-                if(rl<20||memcmp(rawp,"ZPK2",4)){ fprintf(stderr,"bad magic (need ZPK2 archive)\n"); err=1; u_abort_all(); break; }
+                if(rl<20 || (memcmp(rawp,g_ucheck?"ZPG1":"ZPK2",4) &&
+                              !(g_uenc && !memcmp(rawp,"ZPG1",4)))){ fprintf(stderr,"bad archive magic\n"); err=1; u_abort_all(); break; }
                 memcpy(&hdrlen,rawp+12,4); memcpy(&bsz,rawp+16,4);
                 if(hdrlen<20||hdrlen>MAXHDR||bsz==0||bsz>MAXBLK){ fprintf(stderr,"bad header\n"); err=1; u_abort_all(); break; }
                 hdrbuf=(uint8_t*)malloc(hdrlen);
@@ -3086,7 +3487,7 @@ static int run_unpack(const wchar_t*win,const wchar_t*wout,int nt,int force,int 
     if(sink.hf!=INVALID_HANDLE_VALUE){ CloseHandle(sink.hf); sink.hf=INVALID_HANDLE_VALUE; }
     CloseHandle(g_uhin);
 
-    if(!err && first){ fprintf(stderr,"bad or unsupported archive (this build reads ZPK2 only)\n"); err=1; }
+    if(!err && first){ fprintf(stderr,"bad or unsupported archive (expected ZPK2, ZPK3 or ZPG1)\n"); err=1; }
     if(!err && readerr) err=1;
     if(!err && hdrcopied<hdrlen){ fprintf(stderr,"truncated header\n"); err=1; }
     if(!err && sink_finish(&sink)!=0){
@@ -3153,8 +3554,9 @@ static int run_unpack(const wchar_t*win,const wchar_t*wout,int nt,int force,int 
 }
 
 /* 只读探测：识别归档类型，不写任何文件、不要口令。
- * 成功时 stdout 打印 ZPK2（明文流）或 ZPK3（加密容器）并返回 0；否则返回 1。 */
+ * 成功时 stdout 打印 ZPK2（传统明文流）、ZPG1（带校验的增强流）或 ZPK3（加密容器）并返回 0；否则返回 1。 */
 static int run_probe(const wchar_t *wfile){
+    int checked=0;
     Root iroot;
     uint8_t *cmp=NULL,*raw=NULL;
     if(!root_set(&iroot,wfile)){ fprintf(stderr,"bad path\n"); return 1; }
@@ -3180,7 +3582,9 @@ static int run_probe(const wchar_t *wfile){
             printf("ZPK3\n");
             return 0;
         }
-        { LARGE_INTEGER z; z.QuadPart=0; SetFilePointerEx(h,z,NULL,FILE_BEGIN); }
+        if(memcmp(pre,"ZPG1",4)){
+            LARGE_INTEGER z; z.QuadPart=0; SetFilePointerEx(h,z,NULL,FILE_BEGIN);
+        }else checked=1;
     }
     {
         uint8_t fh[8]; DWORD rd=0;
@@ -3192,16 +3596,17 @@ static int run_probe(const wchar_t *wfile){
         cmp=(uint8_t*)malloc(cl); raw=(uint8_t*)malloc(rl);
         if(!cmp||!raw){ free(cmp); free(raw); CloseHandle(h); fprintf(stderr,"out of memory\n"); return 1; }
         if(!ReadFile(h,cmp,cl,&rd,NULL)||rd!=cl){ free(cmp); free(raw); CloseHandle(h); fprintf(stderr,"truncated archive\n"); return 1; }
-        CloseHandle(h);
-        if(cl==rl) memcpy(raw,cmp,rl);
-        else if(bwt){ if(zfuse_bwt_decode(cmp,cl,raw,rl)!=0) err=1; }
-        else {
-            int drc=(cmp[0]==2)?decode_block_rc(cmp,cl,raw,rl):decode_block(cmp,cl,raw,rl);
-            if(drc!=0) err=1;
+        if(checked){
+            uint32_t crc=0;
+            if(!ReadFile(h,&crc,4,&rd,NULL) || rd!=4 || crc!=frame_check(0,fh,cmp,cl)){
+                free(cmp); free(raw); CloseHandle(h); fprintf(stderr,"bad frame checksum\n"); return 1;
+            }
         }
+        CloseHandle(h);
+        if(decode_frame(cmp,cl,raw,rl,bwt)!=0)err=1;
         if(!err && filt) bcj_decode(raw,rl);
         if(!err){
-            if(rl<20||memcmp(raw,"ZPK2",4)) err=1;
+            if(rl<20||memcmp(raw,checked?"ZPG1":"ZPK2",4)) err=1;
             else {
                 uint32_t hdrlen,bsz;
                 memcpy(&hdrlen,raw+12,4); memcpy(&bsz,raw+16,4);
@@ -3210,7 +3615,7 @@ static int run_probe(const wchar_t *wfile){
         }
         free(cmp); free(raw);
         if(err){ fprintf(stderr,"not a zfuse archive\n"); return 1; }
-        printf("ZPK2\n");
+        puts(checked?"ZPG1":"ZPK2");
         return 0;
     }
 }
@@ -3231,7 +3636,11 @@ static void usage_core(void){
         "       zfuse-core probe <archive>\n"
         "       zfuse-core test <archive> [--threads N] [--json]\n"
         "       zfuse-core list <archive> [--threads N]\n"
-        "       zfuse-core --version\n"
+        "       zfuse-core --version | --gpu-info\n"
+        "         --gpu           DirectCompute + CPU, L5 if no level given\n"
+        "         --gpu-required  fail instead of falling back to CPU\n"
+        "         --adapter N     select a GPU by --gpu-info number\n"
+        "         --cpu-pipeline  run the predictive pipeline on CPU for comparison\n"
         "level: 1 极速(Huffman)  2 均衡(区间编码)  3 高压缩(4MB 窗口)\n"
         "       4 极限(16MB 窗口 + BWT)  5 最优解析(4MB 窗口 + BWT)\n"
         "options: -e, --encrypt   type a password (ZPK3); ZFUSE_PASS env also enables it\n"
@@ -3239,7 +3648,7 @@ static void usage_core(void){
         "         -t, --threads N worker threads (same as the positional thread count)\n"
         "         --no-bwt        experimental: disable the BWT block mode\n"
         "         --json          machine-readable progress/finish JSON lines on stdout\n"
-        "probe prints ZPK2 or ZPK3; test verifies the whole archive without writing files.\n");
+        "probe prints ZPK2, ZPG1 or ZPK3; test verifies the whole archive without writing files.\n");
 }
 
 int main(void){
@@ -3254,6 +3663,7 @@ int main(void){
         LocalFree(argv);
         return 0;
     }
+    if(argc==2 && !wcscmp(argv[1],L"--gpu-info")){ LocalFree(argv); return zg_info(); }
     if(argc>=2 && wcscmp(argv[1],L"probe")==0){
         int rc;
         if(argc!=3){ fprintf(stderr,"usage: zfuse-core probe <archive>\n"); LocalFree(argv); return 1; }
@@ -3294,6 +3704,9 @@ int main(void){
         return 1;
     }
 
+    /* GetFullPathName accepts '/', but the basename splitter below
+       expects native Windows path separators. */
+    for(int j=2;j<4;j++) for(wchar_t *s=argv[j];*s;s++) if(*s==L'/') *s=L'\\';
     const wchar_t *wa=argv[2], *wb=argv[3];
     int rc;
     if(wcscmp(argv[1],L"d")==0){
@@ -3333,6 +3746,17 @@ int main(void){
             const wchar_t*t=argv[i];
             if(!wcscmp(t,L"-e") || !wcscmp(t,L"--encrypt")){ want_enc=1; continue; }
             if(!wcscmp(t,L"-y") || !wcscmp(t,L"--force") || !wcscmp(t,L"--overwrite")){ force=1; continue; }
+            if(!wcscmp(t,L"--gpu") || !wcscmp(t,L"--gpu-required") || !wcscmp(t,L"--cpu-pipeline")){
+                if(g_accel){ fprintf(stderr,"choose only one accelerator mode\n"); LocalFree(argv); return 1; }
+                g_accel=!wcscmp(t,L"--gpu")?GPU_AUTO:(!wcscmp(t,L"--gpu-required")?GPU_STRICT:CPU_PIPELINE);
+                continue;
+            }
+            if(!wcscmp(t,L"--adapter")){
+                if(++i>=argc || !parse_int_w(argv[i],&g_adapter) || g_adapter<0){
+                    fprintf(stderr,"bad adapter index\n"); LocalFree(argv); return 1;
+                }
+                continue;
+            }
             if(!wcscmp(t,L"--no-bwt")){ g_no_bwt=1; continue; }
             if(!wcscmp(t,L"--json")){ g_json=1; continue; }
             if(!wcscmp(t,L"--threads") || !wcscmp(t,L"-t")){
@@ -3363,6 +3787,10 @@ int main(void){
         }
         if(nt>MAXTHR) nt=MAXTHR;
         if(nt<1) nt=1;
+        if(g_adapter>=0 && g_accel!=GPU_AUTO && g_accel!=GPU_STRICT){
+            fprintf(stderr,"--adapter requires --gpu or --gpu-required\n"); LocalFree(argv); return 1;
+        }
+        if(g_accel && !got_lv) lv=5;
         apply_level(lv);
         /* 口令：环境变量优先；传了 -e 且环境变量没设时才在控制台上无回显提问。
          * 口令永远不出现在命令行里（命令行对同机其他进程可见）。 */

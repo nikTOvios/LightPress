@@ -30,6 +30,10 @@ extern "C" {
  * 返回压缩后字节数；失败或不适合压缩（压不小）时返回 0，调用方会直接存原始数据。 */
 size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
 
+/* Adaptive MTF/runs. New decoder also accepts legacy ZBW1. */
+size_t zfuse_bwt_encode3(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
+size_t zfuse_bwt_encode2(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
+
 /* 解压。
  *   sn = 压缩长度，dn = 期望还原的原始长度（必须精确还原）。
  * 成功返回 0，失败返回非 0。 */

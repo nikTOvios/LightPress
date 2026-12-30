@@ -1,29 +1,15 @@
-# 构建产物
-*.exe
-*.dll
-*.pak
-*.zp
-*.cmz
-*.o
-*.obj
-
-# PyInstaller
-build/
-dist/
-*.spec
-
-# Python
 __pycache__/
 *.py[cod]
-.venv/
-venv/
-
-# 编辑器
-.vscode/
-.idea/
-*.swp
-
-# 系统
-Thumbs.db
-desktop.ini
-.DS_Store
+*.bak*
+*.optbak
+*.log
+*.out
+build/single/
+build/single-work-*/
+build/single-check-*/
+build/gui/
+build/gui-work/
+build/zip-check/
+build/rt*/
+dist/*.zip
+*.spec

@@ -1,6 +1,6 @@
-<#
+﻿<#
 .SYNOPSIS
-    构建 zfuse 并打成可分发的 zip（编译 → 自检 → 回归 → 打包 → 解包复核）。
+    构建 LightPress 并打成可分发的 zip（编译 → 自检 → 回归 → 打包 → 解包复核）。
 
 .EXAMPLE
     .\build.ps1
@@ -9,7 +9,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = 'v1.6.0',
+    [ValidatePattern('^[A-Za-z0-9.-]+$')]
+    [string]$Version = 'v1.6.0-dc2',
     [switch]$SkipGui,
     [switch]$SkipTests
 )
@@ -28,17 +29,17 @@ function Restore-Env {
 
 try {
 # ---------- 1. 编译 + 模块自检 ----------
-Say "[1/6] 编译 zfuse-core / zfuse-pack"
+Say "[1/6] 编译 LightPress Core / LightPress Pack（原生引擎接口文件名保持兼容）"
 New-Item -ItemType Directory -Force -Path 'build' | Out-Null
 
-& gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,--high-entropy-va' -I 'src' -o 'build/zfuse-core.exe' 'src/zfuse-core.c' 'src/zfuse-bwt.c' 'src/zfuse-crypto.c' -lshell32 -lbcrypt
-if ($LASTEXITCODE -ne 0) { throw 'zfuse-core 编译失败' }
+& gcc -O3 -flto=auto -mtune=alderlake -fno-strict-aliasing -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,--high-entropy-va' -I 'src' -o 'build/zfuse-core.exe' 'src/zfuse-core.c' 'src/zfuse-gpu.c' 'src/zfuse-cm.c' -ld3d11 -ldxgi -ldxguid 'src/zfuse-bwt.c' 'src/zfuse-crypto.c' -lshell32 -lbcrypt
+if ($LASTEXITCODE -ne 0) { throw 'LightPress Core 原生引擎编译失败' }
 
 & gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,--high-entropy-va' -o 'build/zfuse-pack.exe' 'src/zfuse-pack.c' 'src/zfuse-crypto.c' -lshell32 -lbcrypt
-if ($LASTEXITCODE -ne 0) { throw 'zfuse-pack 编译失败' }
+if ($LASTEXITCODE -ne 0) { throw 'LightPress Pack 原生引擎编译失败' }
 
 # 产物必须不依赖 MinGW 运行库 DLL：libgcc_s_*.dll / libssp-0.dll 等没有随包分发，
-# 否则在没装 MinGW 的机器上引擎无法启动，GUI 的 probe 会失败并误报“不是 zfuse 归档”。
+# 否则在没装 MinGW 的机器上引擎无法启动，GUI 的 probe 会失败并误报“不是 LightPress 归档”。
 $objdump = (& gcc -print-prog-name=objdump | Select-Object -Last 1).Trim()
 foreach ($exe in @('build/zfuse-core.exe', 'build/zfuse-pack.exe')) {
     $deps = & $objdump -p $exe | Select-String 'DLL Name:' | ForEach-Object { ($_.Line -split 'DLL Name:')[-1].Trim().ToLower() }
@@ -49,41 +50,51 @@ foreach ($exe in @('build/zfuse-core.exe', 'build/zfuse-pack.exe')) {
 }
 
 Say '    Python 语法检查'
-& python -m py_compile 'gui/zfuse_gui.py' 'regress.py' 'bench_verify.py' 'bench_ab.py' 'bench_silesia.py' 'zfuse_manifest.py'
+& python -m py_compile 'gui/lightpress_gui.py' 'tests/regress.py' 'tests/bench_verify.py' 'tests/bench_ab.py' 'tests/bench_silesia.py' 'lightpress_manifest.py' 'tests/bench_gpu.py' 'tests/regress_gpu.py' 'tests/make_ticks.py'
 if ($LASTEXITCODE -ne 0) { throw 'Python 语法检查失败' }
 
 Say '    加密模块自检（FIPS-197 / RFC 4231 / PBKDF2 向量）'
 & gcc -O2 -Wall -Wextra -DZFUSE_CRYPTO_TEST -I 'src' -o 'build/zcrypto-selftest.exe' 'src/zfuse-crypto.c' -lbcrypt
 if ($LASTEXITCODE -ne 0) { throw '加密自检编译失败' }
-& 'build/zcrypto-selftest.exe' > 'build/zcrypto-selftest.log'
+& 'build/zcrypto-selftest.exe' | Out-File -Encoding utf8 (Join-Path $env:TEMP 'lightpress-zcrypto-selftest.log')
 if ($LASTEXITCODE -ne 0) { throw '加密自检失败' }
 
 Say '    BWT 模块自测（SA-IS 对照 / 往返矩阵 / 截断拒绝 / 16MiB 边界）'
 & gcc -std=gnu11 -O3 -DZBWT_TEST -o 'build/bwt_test.exe' 'src/zfuse-bwt.c'
 if ($LASTEXITCODE -ne 0) { throw 'BWT 自测编译失败' }
-& 'build/bwt_test.exe' > 'build/bwt_test.log'
+& 'build/bwt_test.exe' | Out-File -Encoding utf8 (Join-Path $env:TEMP 'lightpress-bwt-test.log')
 if ($LASTEXITCODE -ne 0) { throw 'BWT 自测失败' }
 
 # ---------- 2. 冻结图形界面 ----------
 $guiExe = $null
 if (-not $SkipGui) {
     Say "[2/6] 冻结图形界面（PyInstaller）"
-    $pyi = @('--noconfirm', '--onefile', '--windowed', '--name', 'zfuse-gui',
+    $icon = (Resolve-Path 'gui/assets/lp/logo.ico').Path
+    $iconPng = (Resolve-Path 'gui/assets/lp/logo-64.png').Path
+    $lpDir = (Resolve-Path 'gui/assets/lp').Path
+$bgJpg = (Resolve-Path 'gui/assets/bg.jpg').Path
+$adDir = (Resolve-Path 'gui/assets/ads').Path
+    $pyi = @('--noconfirm', '--onefile', '--windowed', '--name', 'LightPress',
+             '--icon', $icon,
+             '--add-data', "$iconPng;assets",
+             '--add-data', "$lpDir;assets/lp",
+         '--add-data', "$bgJpg;assets",
+             '--add-data', "$adDir;assets/ads",
              '--distpath', 'build/gui', '--workpath', 'build/gui-work', '--specpath', 'build/gui',
-             'gui/zfuse_gui.py')
+             'gui/lightpress_gui.py')
     & python -m PyInstaller @pyi
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller 失败' }
-    $guiExe = (Resolve-Path 'build/gui/zfuse-gui.exe').Path
+    $guiExe = (Resolve-Path 'build/gui/LightPress.exe').Path
 } else {
     Say "[2/6] 跳过图形界面冻结"
 }
 
 # ---------- 3. 组装 ----------
-Say "[3/6] 组装 dist/zfuse-win64-$Version"
+Say "[3/6] 组装 dist/LightPress-win64-$Version"
 # .NET 文件 API 用的是进程工作目录，不跟 PowerShell 的 Set-Location 走，所以这里一律给绝对路径
 $distRoot = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
-$stage = Join-Path $distRoot "zfuse-win64-$Version"
+$stage = Join-Path $distRoot "LightPress-win64-$Version"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 $stage = (Resolve-Path $stage).Path
@@ -91,14 +102,22 @@ $stage = (Resolve-Path $stage).Path
 Copy-Item 'build/zfuse-core.exe' $stage
 Copy-Item 'build/zfuse-pack.exe' $stage
 Copy-Item 'LICENSE' $stage
-Copy-Item 'gui/zfuse_gui.py' (Join-Path $stage 'zfuse_gui.py')
-if ($guiExe) { Copy-Item $guiExe (Join-Path $stage 'zfuse-gui.exe') }
+Copy-Item 'gui/lightpress_gui.py' (Join-Path $stage 'lightpress_gui.py')
+New-Item -ItemType Directory -Force -Path (Join-Path $stage 'assets') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $stage 'assets/lp') | Out-Null
+Copy-Item 'gui/assets/lp/logo.ico' (Join-Path $stage 'assets/lp')
+Copy-Item 'gui/assets/lp/logo-64.png' (Join-Path $stage 'assets/lp')
+Copy-Item 'gui/assets/bg.jpg' (Join-Path $stage 'assets')
+if (Test-Path 'gui/assets/ads') {
+    Copy-Item 'gui/assets/ads' (Join-Path $stage 'assets/ads') -Recurse
+}
+if ($guiExe) { Copy-Item $guiExe (Join-Path $stage 'LightPress.exe') }
 
 $nl = [char]10
 $readme = (Get-Content 'packaging/README.txt' -Raw -Encoding UTF8).Replace('{{VERSION}}', $Version)
 if ($SkipGui) {
-    $readme = $readme -replace '(?m)^zfuse-gui\.exe.*\r?\n', ''
-    $readme = $readme -replace '(?m)^zfuse_gui\.py.*\r?\n', ''
+    $readme = $readme -replace '(?m)^LightPress\.exe.*\r?\n', ''
+    $readme = $readme -replace '(?m)^lightpress_gui\.py.*\r?\n', ''
     $readme = [regex]::Replace($readme, '(?s)自检\r?\n─+\r?\n.*?(?=注意)', "自检$($nl)────────────────────────────────────────$($nl)本包未包含图形界面。$($nl)$($nl)")
 }
 if ($SkipTests) {
@@ -109,9 +128,9 @@ if ($SkipTests) {
 # ---------- 4. 自检 ----------
 Say "[4/6] 自检"
 if ($guiExe) {
-    $selftest = Join-Path $stage 'zfuse-gui.exe'
+    $selftest = Join-Path $stage 'LightPress.exe'
     $p = Start-Process -FilePath $selftest -ArgumentList '--selftest' -Wait -PassThru -WindowStyle Hidden
-    $report = Join-Path $stage 'zfuse-gui-selftest.txt'
+    $report = Join-Path $stage 'lightpress-selftest.txt'
     if (Test-Path $report) {
         Get-Content $report -Encoding UTF8 | ForEach-Object { Say "    $_" }
         Remove-Item $report
@@ -123,8 +142,8 @@ if ($guiExe) {
 
 if (-not $SkipTests) {
     Say '    跑回归套件'
-    & python 'regress.py' (Join-Path $stage 'zfuse-core.exe') 'build/rt-dist' (Join-Path $stage 'zfuse-pack.exe')
-    if ($LASTEXITCODE -ne 0) { throw 'regress.py 未全绿' }
+    & python 'tests/regress.py' (Join-Path $stage 'zfuse-core.exe') 'build/rt-dist' (Join-Path $stage 'zfuse-pack.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'tests/regress.py 未全绿' }
 } else {
     Say '    （跳过回归套件，产物会标记为未验证开发构建）'
 }
@@ -139,12 +158,12 @@ $lines = Get-ChildItem -File $stage | Sort-Object Name | ForEach-Object {
     (($lines -join $nl) + $nl), [System.Text.UTF8Encoding]::new($false))
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = Join-Path $distRoot "zfuse-win64-$Version.zip"
+$zip = Join-Path $distRoot "LightPress-win64-$Version.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip)
 $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 $zipSize = (Get-Item $zip).Length
-[System.IO.File]::WriteAllText("$zip.sha256", "$zipHash  zfuse-win64-$Version.zip$nl", [System.Text.UTF8Encoding]::new($false))
+[System.IO.File]::WriteAllText("$zip.sha256", "$zipHash  LightPress-win64-$Version.zip$nl", [System.Text.UTF8Encoding]::new($false))
 
 # ---------- 6. 解开最终 ZIP 再复核（确保发布物自身可用） ----------
 Say "[6/6] 解开最终 ZIP 复核"
@@ -162,14 +181,14 @@ foreach ($ln in (Get-Content (Join-Path $zk 'SHA256SUMS.txt') -Encoding UTF8)) {
     if ($got -ne $h) { $bad++ }
 }
 if ($bad -ne 0) { throw 'ZIP 内文件与 SHA256SUMS.txt 不一致' }
-if (Test-Path (Join-Path $zk 'zfuse-gui.exe')) {
-    $p2 = Start-Process -FilePath (Join-Path $zk 'zfuse-gui.exe') -ArgumentList '--selftest' -Wait -PassThru -WindowStyle Hidden
-    $report2 = Join-Path $zk 'zfuse-gui-selftest.txt'
+if (Test-Path (Join-Path $zk 'LightPress.exe')) {
+    $p2 = Start-Process -FilePath (Join-Path $zk 'LightPress.exe') -ArgumentList '--selftest' -Wait -PassThru -WindowStyle Hidden
+    $report2 = Join-Path $zk 'lightpress-selftest.txt'
     if (Test-Path $report2) { Remove-Item $report2 }
     if ($p2.ExitCode -ne 0) { throw '解开 ZIP 后的界面自检失败' }
 }
 if (-not $SkipTests) {
-    & python 'regress.py' (Join-Path $zk 'zfuse-core.exe') 'build/rt-zip' (Join-Path $zk 'zfuse-pack.exe') | Out-Null
+    & python 'tests/regress.py' (Join-Path $zk 'zfuse-core.exe') 'build/rt-zip' (Join-Path $zk 'zfuse-pack.exe') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw '解开 ZIP 后的回归失败' }
 }
 Remove-Item -Recurse -Force $zk, $rtz

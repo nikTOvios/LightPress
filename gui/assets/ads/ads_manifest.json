@@ -1,0 +1,96 @@
+{
+  "domestic": [
+    {
+      "image": "dom1.jpg",
+      "url": "https://curl.qcloud.com/QEZeTpui",
+      "title": "广告 · 腾讯云精选福利",
+      "cta": "缺少云服务器或数据库？这里有你想要的"
+    },
+    {
+      "image": "dom2.jpg",
+      "url": "https://curl.qcloud.com/xbDMnVwW",
+      "title": "广告 · CloudBase AI 写代码",
+      "cta": "缺少 AI 编程工具？这里有你想要的"
+    },
+    {
+      "image": "dom3.jpg",
+      "url": "https://curl.qcloud.com/yGm2IwrR",
+      "title": "广告 · 腾讯云 CVM 服务器",
+      "cta": "缺少高性能云服务器？这里有你想要的"
+    },
+    {
+      "image": "dom4.jpg",
+      "url": "https://curl.qcloud.com/aFxaAp6w",
+      "title": "广告 · 腾讯 WorkBuddy",
+      "cta": "缺少 AI 办公助手？这里有你想要的"
+    },
+    {
+      "image": "dom5.jpg",
+      "url": "https://curl.qcloud.com/jJyF5bqf",
+      "title": "广告 · 腾讯云语音技术",
+      "cta": "缺少精准语音识别？这里有你想要的"
+    },
+    {
+      "image": "dom6.jpg",
+      "url": "https://curl.qcloud.com/hSX2bB1K",
+      "title": "广告 · 跨境电商云方案",
+      "cta": "做跨境电商缺云资源？这里有你想要的"
+    },
+    {
+      "image": "dom7.jpg",
+      "url": "https://curl.qcloud.com/g3sfyqHA",
+      "title": "广告 · 音视频 UI 组件",
+      "cta": "缺少低代码音视频组件？这里有你想要的"
+    },
+    {
+      "image": "dom8.jpg",
+      "url": "https://curl.qcloud.com/0DF3lg5s",
+      "title": "广告 · 腾讯云 IM 智能客服",
+      "cta": "缺少 IM 智能客服方案？这里有你想要的"
+    },
+    {
+      "image": "dom9.jpg",
+      "url": "https://curl.qcloud.com/YgeLPoTc",
+      "title": "广告 · 腾讯云视频通信",
+      "cta": "缺少直播与实时音视频？这里有你想要的"
+    }
+  ],
+  "intl": [
+    {
+      "image": "intl1.jpg",
+      "url": "https://curl.qcloud.com/f7yFRHem",
+      "title": "Sponsored · Hot Cloud Products",
+      "cta": "Need servers & databases? Look here"
+    },
+    {
+      "image": "intl2.jpg",
+      "url": "https://curl.qcloud.com/zDar6G0q",
+      "title": "Sponsored · Cloud Products Mega Sale",
+      "cta": "Need cloud storage & AI? Look here"
+    },
+    {
+      "image": "intl3.jpg",
+      "url": "https://curl.qcloud.com/ZVrn6JiE",
+      "title": "Sponsored · Lighthouse Server",
+      "cta": "Need a lightweight VPS? Find it here"
+    },
+    {
+      "image": "intl4.jpg",
+      "url": "https://curl.qcloud.com/u57cyWhz",
+      "title": "Sponsored · CVM Cloud VM",
+      "cta": "Need powerful cloud VMs? Look here"
+    },
+    {
+      "image": "intl5.jpg",
+      "url": "https://curl.qcloud.com/kPq5bJjX",
+      "title": "Sponsored · EdgeOne Security",
+      "cta": "Need web security & CDN? Look here"
+    },
+    {
+      "image": "intl6.jpg",
+      "url": "https://curl.qcloud.com/NFoQWzoy",
+      "title": "Sponsored · COS Object Storage",
+      "cta": "Need 50GB free cloud storage? Click"
+    }
+  ]
+}

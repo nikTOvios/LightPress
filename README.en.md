@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="gui/assets/lp/logo-rounded.png" alt="LightPress Logo" width="96">
+  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/gui/assets/lp/logo-rounded.png" alt="LightPress Logo" width="96">
   <h1>LightPress</h1>
   <p><b>A modern lossless compressor for Windows</b><br>Native enhanced engine · DirectCompute GPU acceleration · ZIP / 7z support</p>
   <p>
@@ -25,7 +25,7 @@
 ## Screenshot
 
 <p align="center">
-  <img src="docs/screenshot-main.png" alt="LightPress Main Window" width="860">
+  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/docs/screenshot-main.png" alt="LightPress Main Window" width="860">
 </p>
 
 ## Features

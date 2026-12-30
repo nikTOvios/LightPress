@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="gui/assets/lp/logo-rounded.png" alt="LightPress Logo" width="96">
+  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/gui/assets/lp/logo-rounded.png" alt="LightPress Logo" width="96">
   <h1>LightPress（轻压）</h1>
   <p><b>为文件树设计的现代 Windows 无损压缩器</b><br>原生增强引擎 · DirectCompute GPU 加速 · 兼容 ZIP / 7z</p>
   <p>
@@ -25,7 +25,7 @@
 ## 界面预览
 
 <p align="center">
-  <img src="docs/screenshot-main.png" alt="LightPress 主界面" width="860">
+  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/docs/screenshot-main.png" alt="LightPress 主界面" width="860">
 </p>
 
 ## 核心特性

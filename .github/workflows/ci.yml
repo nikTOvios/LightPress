@@ -6,15 +6,19 @@ on:
 jobs:
   build-test:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: msys2/setup-msys2@v2
         with:
-          python-version: '3.11'
-      - name: Install deps
-        run: pip install pillow pyinstaller
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc python mingw-w64-x86_64-python-pillow
+      - name: Build engine
+        run: |
+          mkdir -p build
+          gcc -O3 -flto=auto -fno-strict-aliasing -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -I src -o build/zfuse-core.exe src/zfuse-core.c src/zfuse-gpu.c src/zfuse-cm.c -ld3d11 -ldxgi -ldxguid src/zfuse-bwt.c src/zfuse-crypto.c -lshell32 -lbcrypt
+          gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -o build/zfuse-pack.exe src/zfuse-pack.c src/zfuse-crypto.c -lshell32 -lbcrypt
       - name: Regression tests
         run: python tests/regress.py
-      - name: Selftest
-        run: python gui/lightpress_gui.py --selftest
-        continue-on-error: true

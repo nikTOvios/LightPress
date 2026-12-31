@@ -23,3 +23,5 @@ jobs:
           python-version: '3.11'
       - name: Regression tests
         run: python tests/regress.py
+        env:
+          PYTHONIOENCODING: utf-8

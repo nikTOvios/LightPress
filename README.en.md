@@ -24,7 +24,7 @@
 ## Screenshot
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/docs/screenshot-main.png" alt="LightPress 1.8.0" width="860">
+  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/docs/assets/screenshots/screenshot-main.png" alt="LightPress 1.8.0" width="860">
 </p>
 
 ## Benchmarks
@@ -56,7 +56,7 @@ Silesia corpus (12 files, **211,938,580** bytes, whole-directory archive). Light
 | enwik9 | 208,320,393 | 4.8003x | 18.978 s | 10.546 s | 50.3 |
 | Silesia | 41,817,279 | 5.0682x | 3.847 s | 4.356 s | 52.5 |
 
-Full methodology and per-run data: [`reports/README.md`](reports/README.md) and [`reports/Corpora-1.8.md`](reports/Corpora-1.8.md). Hardware model names and driver versions are intentionally redacted for privacy.
+Full methodology and per-run data: [`reports/README.md`](reports/README.md) and [`reports/1.8/Corpora.md`](reports/1.8/Corpora.md). Hardware model names and driver versions are intentionally redacted for privacy.
 
 ## Downloads (v1.8.0)
 

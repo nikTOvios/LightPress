@@ -14,7 +14,7 @@
   </p>
   <p>
     <a href="https://github.com/nikTOvios/LightPress/releases/latest"><b>下载最新版 1.8.0</b></a> ·
-    <a href="reports/Corpora-1.8.md"><b>1.8 语料基准报告</b></a> ·
+    <a href="reports/1.8/Corpora.md"><b>1.8 语料基准报告</b></a> ·
     <a href="docs/README-cross-platform.md">跨平台说明</a> ·
     <a href="docs/engine-enhancements.md">增强编码说明</a> ·
     <a href="docs/gpu-acceleration.md">GPU 加速说明</a>
@@ -34,7 +34,7 @@
 ## 界面预览
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/docs/screenshot-main.png" alt="LightPress 1.8.0 主界面" width="860">
+  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/docs/assets/screenshots/screenshot-main.png" alt="LightPress 1.8.0 主界面" width="860">
 </p>
 
 ## 核心特性
@@ -81,7 +81,7 @@
 > - **LightPress 行**：均为本版最新整目录实测数据（原生 `.zpg` 增强格式，24 线程请求，三轮取中位数），已替换 1.6 旧行。Silesia 对照表中 L5 归档在 1.7/1.8 间逐字节一致（见 `Corpora-1.8` 报告验证），压缩比与速度来自配对基准；完整三轮明细与交叉验证见 [`reports/`](reports/)。
 > - **7-Zip 与 zstd 行**：沿用历史测量数据（7-Zip 为 24 线程整目录测量；zstd 为 12 个文件逐文件合计、单线程测量，当时未记录解压耗时，故以 `—` 表示）。跨批次耗时受机器负载影响，**压缩比在同一语料上稳定可比**。
 > - 测试环境：Windows x64（24 线程）、MinGW-w64 GCC 15.2.0（具体 CPU / 显卡型号、驱动版本与内存容量按隐私要求隐去）。
-> - L3 等其余档位未在本次发布基准中重测，故不列未实测数值；完整多语料原始数据见 [`reports/Corpora-1.8.md`](reports/Corpora-1.8.md) 与 [`reports/README.md`](reports/README.md)。
+> - L3 等其余档位未在本次发布基准中重测，故不列未实测数值；完整多语料原始数据见 [`reports/1.8/Corpora.md`](reports/1.8/Corpora.md) 与 [`reports/README.md`](reports/README.md)。
 
 ## 下载与安装（v1.8.0）
 

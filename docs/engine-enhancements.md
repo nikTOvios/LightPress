@@ -11,7 +11,7 @@ LightPress 图形界面提供原生增强、兼容、仅打包以及 ZIP / 7z �
 - **仅打包**：调用原生打包器生成 `.pak`（PACK1 明文 / PAK2 加密），不压缩。
 - **ZIP / 7z**：调用系统 `archiveint.dll`（libarchive）处理标准 ZIP 与 7z 归档，支持 ZIP 加密解压与密码输入；该能力不影响原生引擎的压缩比与速度。
 
-优先节省空间时可选 L5，兼顾速度与体积时推荐 L4，追求较短压缩时间时可选 L3。实测数据见 [`../reports/Silesia.md`](../reports/Silesia.md)。
+优先节省空间时可选 L5，兼顾速度与体积时推荐 L4，追求较短压缩时间时可选 L3。实测数据见 [`../reports/archive/1.6/Silesia.md`](../reports/archive/1.6/Silesia.md)。
 
 ## 编码与结构特性
 
@@ -41,4 +41,4 @@ python .\tests\test_gui_gpu.py
 python .\tests\bench_silesia_gpu.py "<Silesia语料目录>" --base "<基线对照引擎路径>" --output .\my-silesia.json --rounds 3
 ~~~
 
-Silesia 语料清单与哈希见 `reports/silesia-sha256.json`。基线对照引擎哈希见 `reports/Silesia.json` 中的 `program_sha256.desktop`。复测脚本写入的 `device_log` 已去除显卡型号行，详细说明见 `reports/README.md`。
+Silesia 语料清单与哈希见 `reports/datasets/silesia-sha256.json`。基线对照引擎哈希见 `reports/archive/1.6/Silesia.json` 中的 `program_sha256.desktop`。复测脚本写入的 `device_log` 已去除显卡型号行，详细说明见 `reports/README.md`。

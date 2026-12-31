@@ -31,6 +31,7 @@ extern "C" {
 size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
 
 /* Adaptive MTF/runs. New decoder also accepts legacy ZBW1. */
+size_t zfuse_bwt_encode4(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
 size_t zfuse_bwt_encode3(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
 size_t zfuse_bwt_encode2(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
 

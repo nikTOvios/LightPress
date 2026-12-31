@@ -125,6 +125,9 @@ def _safe_entry_parts(name):
 def _is_reparse(p):
     try:
         st = os.lstat(_win_lp(p))
+        if sys.platform != 'win32':
+            import stat as _stat_mod
+            return _stat_mod.S_ISLNK(st.st_mode)
         return bool(getattr(st, 'st_file_attributes', 0) & 0x400)
     except OSError:
         return False
@@ -166,13 +169,44 @@ def _get_la():
     if _LA_DLL is not None:
         return _LA_DLL
     import ctypes
-    la = ctypes.CDLL(os.path.join(os.environ.get('SystemRoot', r'C:\Windows'),
-                                  'System32', 'archiveint.dll'))
+    import ctypes.util
+    is_win = (sys.platform == 'win32')
+    la = None
+    if is_win:
+        la = ctypes.CDLL(os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'archiveint.dll'))
+    else:
+        names = []
+        if sys.platform == 'darwin':
+            names += ['libarchive.2.dylib', 'libarchive.dylib', '/usr/lib/libarchive.2.dylib']
+        else:
+            names += ['libarchive.so.13', 'libarchive.so.12', 'libarchive.so']
+            try:
+                found = ctypes.util.find_library('archive')
+                if found:
+                    names.append(found)
+            except Exception:
+                pass
+        for nm in names:
+            try:
+                la = ctypes.CDLL(nm)
+                break
+            except OSError:
+                continue
+        if la is None:
+            raise RuntimeError('System libarchive library not found (install libarchive on this system)')
     cvp, ci, csz, ci64 = ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t, ctypes.c_int64
-    cb, cw = ctypes.c_char_p, ctypes.c_wchar_p
+    cb = ctypes.c_char_p
+    cw = ctypes.c_wchar_p if is_win else ctypes.c_char_p
+    # Suffix for string arguments/returns: _w on Windows (UTF-16), plain UTF-8 char* on POSIX
+    sfx = '_w' if is_win else ''
+    path_arg = cw if is_win else cb
 
-    def P(name, rest, args):
-        f = getattr(la, name)
+    def P(name, rest, args, optional=False):
+        f = getattr(la, name, None)
+        if f is None:
+            if optional:
+                return None
+            raise AttributeError('libarchive symbol missing: ' + name)
         f.restype = rest
         f.argtypes = args
         return f
@@ -184,7 +218,7 @@ def _get_la():
     ns['r_zip'] = P('archive_read_support_format_zip', ci, [cvp])
     ns['r_7z'] = P('archive_read_support_format_7zip', ci, [cvp])
     ns['r_filter_all'] = P('archive_read_support_filter_all', ci, [cvp])
-    ns['r_open'] = P('archive_read_open_filename_w', ci, [cvp, cw, csz])
+    ns['r_open'] = P('archive_read_open_filename' + sfx, ci, [cvp, path_arg, csz])
     ns['r_next'] = P('archive_read_next_header', ci, [cvp, ctypes.POINTER(cvp)])
     ns['r_data'] = P('archive_read_data', ci64, [cvp, cvp, csz])
     ns['r_data_skip'] = P('archive_read_data_skip', ci, [cvp])
@@ -199,7 +233,7 @@ def _get_la():
     ns['w_filter_none'] = P('archive_write_add_filter_none', ci, [cvp])
     ns['w_opt'] = P('archive_write_set_format_option', ci, [cvp, cb, cb, cb])
     ns['w_pw'] = P('archive_write_set_passphrase', ci, [cvp, cb])
-    ns['w_open'] = P('archive_write_open_filename_w', ci, [cvp, cw])
+    ns['w_open'] = P('archive_write_open_filename' + sfx, ci, [cvp, path_arg])
     ns['w_header'] = P('archive_write_header', ci, [cvp, cvp])
     ns['w_data'] = P('archive_write_data', ci64, [cvp, cvp, csz])
     ns['w_finish'] = P('archive_write_finish_entry', ci, [cvp])
@@ -207,8 +241,8 @@ def _get_la():
 
     ns['e_new'] = P('archive_entry_new', cvp, [])
     ns['e_free'] = P('archive_entry_free', None, [cvp])
-    ns['e_path_w'] = P('archive_entry_pathname_w', cw, [cvp])
-    ns['e_cpath_w'] = P('archive_entry_copy_pathname_w', None, [cvp, cw])
+    ns['e_path_w'] = P('archive_entry_pathname' + sfx, cw if is_win else cb, [cvp])
+    ns['e_cpath_w'] = P('archive_entry_copy_pathname' + sfx, None, [cvp, path_arg])
     ns['e_size'] = P('archive_entry_size', ci64, [cvp])
     ns['e_ssize'] = P('archive_entry_set_size', None, [cvp, ci64])
     ns['e_ftype'] = P('archive_entry_filetype', ctypes.c_uint, [cvp])
@@ -217,10 +251,33 @@ def _get_la():
     ns['e_smtime'] = P('archive_entry_set_mtime', None, [cvp, ci64, ctypes.c_long])
     ns['e_enc_data'] = P('archive_entry_is_data_encrypted', ci, [cvp])
     ns['e_enc_meta'] = P('archive_entry_is_metadata_encrypted', ci, [cvp])
-    ns['e_symlink_w'] = P('archive_entry_symlink_w', cw, [cvp])
-    ns['e_hardlink_w'] = P('archive_entry_hardlink_w', cw, [cvp])
+    ns['e_symlink_w'] = P('archive_entry_symlink' + sfx, cw if is_win else cb, [cvp])
+    ns['e_hardlink_w'] = P('archive_entry_hardlink' + sfx, cw if is_win else cb, [cvp])
     _LA_DLL = ns
     return ns
+
+
+def _la_in(s):
+    """Input string for libarchive: wide str on Windows, UTF-8 bytes on POSIX."""
+    if sys.platform == 'win32':
+        return _win_lp(s)
+    return os.fspath(s).encode('utf-8', 'surrogateescape')
+
+
+def _la_rel(s):
+    """Entry pathname for libarchive (never mangles relative separators with _win_lp)."""
+    if sys.platform == 'win32':
+        return s
+    return s.encode('utf-8', 'surrogateescape')
+
+
+def _la_out(v):
+    """Output string from libarchive -> Python str (or None)."""
+    if v is None:
+        return None
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v).decode('utf-8', 'surrogateescape')
+    return v
 
 def _w_write_all(fd, data):
     view = memoryview(data)
@@ -340,7 +397,7 @@ def _worker_list(la, req):
         else:
             la['r_7z'](a)
         _worker_add_pw_candidates(la, a, pw)
-        rc = la['r_open'](a, _win_lp(src), 10240)
+        rc = la['r_open'](a, _la_in(src), 10240)
         if rc != _SA_OK:
             _w_send({'t': 'list_done', 'ok': False, 'need_pw': True})
             return
@@ -359,7 +416,7 @@ def _worker_list(la, req):
                 pw_failed = ('passphrase' in err or 'password' in err or 'encrypt' in err)
                 _w_send({'t': 'list_done', 'ok': False, 'need_pw': True, 'err': err[:120]})
                 return
-            raw_name = la['e_path_w'](ep)
+            raw_name = _la_out(la['e_path_w'](ep))
             if smart_names is not None and l_idx < len(smart_names):
                 sn = smart_names[l_idx]
                 raw_name = sn if sn is not None else ''
@@ -430,7 +487,7 @@ def _worker_compress(la, req):
 
         if os.path.exists(tmp_out):
             os.unlink(_win_lp(tmp_out))
-        if la['w_open'](a, _win_lp(tmp_out)) != _SA_OK:
+        if la['w_open'](a, _la_in(tmp_out)) != _SA_OK:
             err_msg = 'open output failed'
         else:
             # Enumerate entries
@@ -491,7 +548,7 @@ def _worker_compress(la, req):
             try:
                 for drel, mtime, _ in dirs_jobs:
                     # Only write directory entry if there are files or it's the root dir
-                    la['e_cpath_w'](e, drel)
+                    la['e_cpath_w'](e, _la_rel(drel))
                     la['e_sftype'](e, _SA_IFDIR)
                     la['e_sperm'](e, 0o755)
                     la['e_smtime'](e, int(mtime), 0)
@@ -504,7 +561,7 @@ def _worker_compress(la, req):
                     la['w_finish'](a)
                 if not failed:
                     for rel, fullp, fsize, mtime in sorted(file_jobs, key=lambda x: x[0]):
-                        la['e_cpath_w'](e, rel)
+                        la['e_cpath_w'](e, _la_rel(rel))
                         la['e_sftype'](e, _SA_IFREG)
                         la['e_sperm'](e, 0o644)
                         la['e_smtime'](e, int(mtime), 0)
@@ -651,7 +708,7 @@ def _worker_extract(la, req):
         else:
             la['r_7z'](a)
         _worker_add_pw_candidates(la, a, pw)
-        if la['r_open'](a, _win_lp(src), 10240) != _SA_OK:
+        if la['r_open'](a, _la_in(src), 10240) != _SA_OK:
             err_msg = 'open archive failed (wrong password or damaged)'
             _w_send({'t': 'done', 'kind': 'extract', 'ok': False, 'rc': -10, 'dst': out,
                      'out': 0, 'elapsed': time.perf_counter() - t_start, 'error': err_msg})
@@ -672,14 +729,14 @@ def _worker_extract(la, req):
                 rc = rc_h if rc_h != 0 else -25
                 break
 
-            raw_name = la['e_path_w'](ep)
+            raw_name = _la_out(la['e_path_w'](ep))
             if smart_names is not None and e_idx < len(smart_names) and smart_names[e_idx] is not None:
                 raw_name = smart_names[e_idx]
             e_idx += 1
             ft = la['e_ftype'](ep)
             fsize = max(0, int(la['e_size'](ep) or 0))
-            symlink_p = la['e_symlink_w'](ep)
-            hardlink_p = la['e_hardlink_w'](ep)
+            symlink_p = _la_out(la['e_symlink_w'](ep))
+            hardlink_p = _la_out(la['e_hardlink_w'](ep))
 
             if symlink_p or hardlink_p or (ft not in (_SA_IFREG, _SA_IFDIR)):
                 skipped_unsafe += 1
@@ -892,11 +949,11 @@ def base_dir():
 
 
 HERE = base_dir()
-# 原生引擎二进制接口文件名（字节与接口保持不变，保证压缩算法、参数与格式兼容）
-CORE_NAME = 'zfuse-core.exe'
-PACK_NAME = 'zfuse-pack.exe'
+# 原生引擎接口文件名保持不变。ZPG L4 / L5 的编码版本可在压缩设置中选择。
+CORE_NAME = 'zfuse-core.exe' if sys.platform == 'win32' else 'zfuse-core'
+PACK_NAME = 'zfuse-pack.exe' if sys.platform == 'win32' else 'zfuse-pack'
 CW = 0x08000000 if sys.platform == 'win32' else 0
-APP_VERSION = '1.6.0'
+APP_VERSION = '1.8.0'
 
 
 def asset_path(name):
@@ -925,7 +982,15 @@ RIGHT_X = 1091.0
 RIGHT_W = 574.0
 ROW_H = 81.5
 
-FONT_FAMILY = 'Microsoft YaHei UI'
+def _default_font_family():
+    if sys.platform == 'win32':
+        return 'Microsoft YaHei UI'
+    if sys.platform == 'darwin':
+        return 'PingFang SC'
+    return 'Noto Sans CJK SC'
+
+
+FONT_FAMILY = _default_font_family()
 
 THEMES = {
     'light': {
@@ -1215,6 +1280,11 @@ I18N = {
     'c_engine': {'zh': '引擎模式', 'en': 'Engine mode'},
     'c_engine_core': {'zh': '压缩', 'en': 'Compress'},
     'c_engine_pack': {'zh': '仅打包', 'en': 'Pack only'},
+    'c_zpg_v16': {'zh': '让 1.6 版也能解压 ZPG', 'en': 'Keep ZPG readable by LightPress 1.6'},
+    'c_zpg_v16_sub': {'zh': '仅影响新建的 L4 和 L5 归档。开启后文件可能更大。',
+                      'en': 'Applies to new L4 and L5 archives. Files may be larger.'},
+    'zpg_current': {'zh': 'ZPG · 需用 1.7 或更新版解压', 'en': 'ZPG · Requires LightPress 1.7+'},
+    'zpg_compatible': {'zh': 'ZPG · 兼容 1.6 版', 'en': 'ZPG · Compatible with 1.6'},
     'c_confirm_overwrite': {'zh': '覆盖已有归档前先确认', 'en': 'Ask before overwriting an archive'},
 
     'e_title': {'zh': '解压设置', 'en': 'Extraction settings'},
@@ -1318,7 +1388,7 @@ def tr(key, **kw):
 # --------------------------------------------------------------------------- 设置与历史
 DEFAULT_SETTINGS = {
     'language': 'zh', 'level': '5', 'backend': 'gpu', 'threads': 0, 'engine': 'core',
-    'confirm_overwrite': True, 'confirm_merge': True, 'recent': [],
+    'confirm_overwrite': True, 'confirm_merge': True, 'recent': [], 'zpg_v16': False,
     'fmt': 'zpg', 'theme': 'light', 'open_after': True, 'autostart': False,
     'context_menu': False, 'out_dir': '', 'extract_dir': '', 'open_after_extract': True,
     'keep_structure': True, 'conflict': 'overwrite',
@@ -1328,12 +1398,22 @@ DEFAULT_SETTINGS = {
 _config_migrated = False
 
 
+def _config_base_dir():
+    if sys.platform == 'win32':
+        return os.environ.get('APPDATA') or os.path.expanduser('~')
+    if sys.platform == 'darwin':
+        return os.path.join(os.path.expanduser('~'), 'Library', 'Application Support')
+    return os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+
+
 def _migrate_legacy_config():
     """首次访问配置目录时，把旧 zfuse-dc / zfuse 目录中的配置与历史无损复制到新 LightPress 目录（不覆盖已有新文件）。"""
     global _config_migrated
     if _config_migrated:
         return
     _config_migrated = True
+    if sys.platform != 'win32':
+        return
     base = os.environ.get('APPDATA') or os.path.expanduser('~')
     new_dir = os.path.join(base, 'LightPress')
     for legacy_name in ('zfuse-dc', 'zfuse'):
@@ -1354,14 +1434,12 @@ def _migrate_legacy_config():
 
 def settings_path():
     _migrate_legacy_config()
-    base = os.environ.get('APPDATA') or os.path.expanduser('~')
-    return os.path.join(base, 'LightPress', 'settings.json')
+    return os.path.join(_config_base_dir(), 'LightPress', 'settings.json')
 
 
 def history_path():
     _migrate_legacy_config()
-    base = os.environ.get('APPDATA') or os.path.expanduser('~')
-    return os.path.join(base, 'LightPress', 'history.json')
+    return os.path.join(_config_base_dir(), 'LightPress', 'history.json')
 
 
 def load_settings():
@@ -1393,7 +1471,7 @@ def load_settings():
                 s['theme'] = raw['theme']
             if raw.get('conflict') in ('overwrite', 'skip', 'rename'):
                 s['conflict'] = raw['conflict']
-            for k in ('confirm_overwrite', 'confirm_merge', 'open_after', 'autostart',
+            for k in ('zpg_v16', 'confirm_overwrite', 'confirm_merge', 'open_after', 'autostart',
                       'context_menu', 'open_after_extract', 'keep_structure'):
                 s[k] = bool(raw.get(k, DEFAULT_SETTINGS[k]))
             for k in ('out_dir', 'extract_dir'):
@@ -1461,6 +1539,10 @@ def find_exe(name):
         if meipass:
             cands.append(os.path.join(meipass, name))
         cands.append(os.path.join(HERE, name))
+        exe_dir = os.path.dirname(sys.executable)
+        cands.append(os.path.join(exe_dir, '..', 'Frameworks', name))
+        cands.append(os.path.join(exe_dir, '..', 'Resources', name))
+        cands.append(os.path.join(exe_dir, '_internal', name))
     else:
         if env:
             cands.append(os.path.join(env, name))
@@ -1469,7 +1551,14 @@ def find_exe(name):
         cands.append(os.path.join(HERE, 'build', name))
     for c in cands:
         if os.path.isfile(c):
-            return os.path.abspath(c)
+            full = os.path.abspath(c)
+            if sys.platform != 'win32':
+                try:
+                    if not os.access(full, os.X_OK):
+                        os.chmod(full, 0o755)
+                except OSError:
+                    pass
+            return full
     from shutil import which
     w = which(name)
     return os.path.abspath(w) if w else None
@@ -2512,6 +2601,8 @@ class App:
         self.core = find_exe(CORE_NAME)
         self.pack = find_exe(PACK_NAME)
         self.backend = self.settings.get('backend', 'gpu')
+        if sys.platform != 'win32' and self.backend == 'gpu':
+            self.backend = 'cpu'
         self.engine = self.settings.get('engine', 'core')
         if self.engine not in ('core', 'pack'):
             self.engine = 'core'
@@ -2677,7 +2768,7 @@ class App:
         r = self.root
         r.configure(bg=self.T['bg'])
         try:
-            r.overrideredirect(True)
+            r.overrideredirect(sys.platform == 'win32')
         except Exception:
             pass
         self.cv = tk.Canvas(r, bg=self.T['bg'], highlightthickness=0, bd=0)
@@ -3168,15 +3259,16 @@ class App:
         if self.popup:
             self._popup_click(x, y)
             return
-        edge = self._edge_at(x, y)
-        if edge and not self._maximized:
-            self._drag = ('resize', edge, event.x_root, event.y_root,
-                          self.root.winfo_width(), self.root.winfo_height(),
-                          self.root.winfo_x(), self.root.winfo_y())
-            return
+        if sys.platform == 'win32':
+            edge = self._edge_at(x, y)
+            if edge and not self._maximized:
+                self._drag = ('resize', edge, event.x_root, event.y_root,
+                              self.root.winfo_width(), self.root.winfo_height(),
+                              self.root.winfo_x(), self.root.winfo_y())
+                return
         name = self._hit(x, y)
         if name is None:
-            if y < self.oy + TITLE_H * self.s and not self._maximized:
+            if sys.platform == 'win32' and y < self.oy + TITLE_H * self.s and not self._maximized:
                 self._drag = ('move', event.x_root - self.root.winfo_x(),
                               event.y_root - self.root.winfo_y())
             return
@@ -3224,7 +3316,7 @@ class App:
         self.root.geometry('%dx%d+%d+%d' % (int(nw), int(nh), int(nx), int(ny)))
 
     def _on_double(self, event):
-        if event.y < self.oy + TITLE_H * self.s and self._hit(event.x, event.y) is None:
+        if sys.platform == 'win32' and event.y < self.oy + TITLE_H * self.s and self._hit(event.x, event.y) is None:
             self._toggle_max()
 
     def _on_wheel(self, event):
@@ -3465,7 +3557,16 @@ def _sample_file(paths, limit):
     return tmp, written
 
 
-def estimate_size(paths, level, backend, fmt, total):
+def _zpg_flags(backend, level, v16):
+    if backend == 'legacy':
+        return []
+    flags = ['--gpu' if backend == 'gpu' else '--cpu-pipeline']
+    if v16 and str(level) in ('4', '5'):
+        flags.append('--v16')
+    return flags
+
+
+def estimate_size(paths, level, backend, fmt, total, v16=False):
     """抽样压缩后按比例外推整体大小；失败返回 None。"""
     if total <= 0:
         return 0
@@ -3479,9 +3580,7 @@ def estimate_size(paths, level, backend, fmt, total):
         return None
     out = src + '.est'
     try:
-        flags = []
-        if backend != 'legacy':
-            flags.append('--gpu' if backend == 'gpu' else '--cpu-pipeline')
+        flags = _zpg_flags(backend, level, v16)
         cmd = build_cmd('core', 'c', core, src, out, 2, level, flags)
         p = subprocess.run(cmd, capture_output=True, timeout=180, creationflags=CW,
                            env=child_env(''))
@@ -3631,6 +3730,12 @@ class _StateMixin:
     def set_backend(self, mode):
         if self.busy or mode not in ('gpu', 'cpu', 'legacy'):
             return
+        if sys.platform != 'win32' and mode == 'gpu':
+            mode = 'cpu'
+            try:
+                self._toast_show('GPU DirectCompute 仅支持 Windows，已自动使用 CPU 增强模式' if getattr(self, '_lang', 'zh') != 'en' else 'GPU DirectCompute is Windows-only; using CPU enhanced mode')
+            except Exception:
+                pass
         self.backend = mode
         if mode == 'legacy':
             self.fmt = 'zp'
@@ -3715,7 +3820,7 @@ class _StateMixin:
     # -------------------------------------------------------------- 估算
     def _est_key_now(self):
         return (tuple((it['path'], it['size']) for it in self.items),
-                self.level, self.backend, self.fmt)
+                self.level, self.backend, self.fmt, self.settings.get("zpg_v16", False))
 
     def _maybe_estimate(self):
         if self.page != 'compress' or self.busy or not self.items:
@@ -3743,7 +3848,7 @@ class _StateMixin:
                          daemon=True).start()
 
     def _est_worker(self, key, paths, level, backend, fmt, total):
-        val = estimate_size(paths, level, backend, fmt, total)
+        val = estimate_size(paths, level, backend, fmt, total, v16=key[-1])
         self._uiq.put(('est', key, val))
 
     # -------------------------------------------------------------- 设置
@@ -3839,27 +3944,32 @@ class _UiMixin:
 
         self._static(('tb', int(w), int(round(ty)), self.theme_name), _strip)
 
-        for cx, key, col in ((39.0, 'close', T['traffic'][0]),
-                             (72.0, 'min', T['traffic'][1]),
-                             (105.0, 'max', T['traffic'][2])):
-            r = 9.5
-            self.dot(cx, 39.5, r, col)
-            self.hit(key, cx - 13, 26, 26, 27)
-            # 关闭/最小化/最大化符号常驻显示（×、-、+），不再仅悬停出现
-            lw = max(1.2, self.L(1.6))
-            if key == 'close':
-                self.cv.create_line(self.X(cx - 4), self.Y(35.5), self.X(cx + 4), self.Y(43.5),
-                                    fill='#7a1f1f', width=lw)
-                self.cv.create_line(self.X(cx + 4), self.Y(35.5), self.X(cx - 4), self.Y(43.5),
-                                    fill='#7a1f1f', width=lw)
-            elif key == 'min':
-                self.cv.create_line(self.X(cx - 4.5), self.Y(39.5), self.X(cx + 4.5), self.Y(39.5),
-                                    fill='#7a5a12', width=lw)
-            else:
-                self.cv.create_line(self.X(cx - 4.5), self.Y(39.5), self.X(cx + 4.5), self.Y(39.5),
-                                    fill='#2c6b1b', width=lw)
-                self.cv.create_line(self.X(cx), self.Y(35), self.X(cx), self.Y(44),
-                                    fill='#2c6b1b', width=lw)
+        if sys.platform == 'win32':
+            for cx, key, col in ((39.0, 'close', T['traffic'][0]),
+                                 (72.0, 'min', T['traffic'][1]),
+                                 (105.0, 'max', T['traffic'][2])):
+                r = 9.5
+                self.dot(cx, 39.5, r, col)
+                self.hit(key, cx - 13, 26, 26, 27)
+                # 关闭/最小化/最大化符号常驻显示（×、-、+），不再仅悬停出现
+                lw = max(1.2, self.L(1.6))
+                if key == 'close':
+                    self.cv.create_line(self.X(cx - 4), self.Y(35.5), self.X(cx + 4), self.Y(43.5),
+                                        fill='#7a1f1f', width=lw)
+                    self.cv.create_line(self.X(cx + 4), self.Y(35.5), self.X(cx - 4), self.Y(43.5),
+                                        fill='#7a1f1f', width=lw)
+                elif key == 'min':
+                    self.cv.create_line(self.X(cx - 4.5), self.Y(39.5), self.X(cx + 4.5), self.Y(39.5),
+                                        fill='#7a5a12', width=lw)
+                else:
+                    self.cv.create_line(self.X(cx - 4.5), self.Y(39.5), self.X(cx + 4.5), self.Y(39.5),
+                                        fill='#2c6b1b', width=lw)
+                    self.cv.create_line(self.X(cx), self.Y(35), self.X(cx), self.Y(44),
+                                        fill='#2c6b1b', width=lw)
+
+        if sys.platform != 'win32':
+            # Leave room for native macOS/Linux title bar buttons on the left; hide extra custom min2 line on right.
+            pass
 
         ph, pad = self.gfx.rr(self.L(52), self.L(52), self.L(14), fill=T['card'],
                               line=T['card_line'], shadow=T['card_shadow'],
@@ -3873,9 +3983,10 @@ class _UiMixin:
 
         self.icon('search', 1675, 27, 24, tint=T['muted'])
         self.hit('search', 1668, 22, 38, 36)
-        self.cv.create_line(self.X(1735), self.Y(39.5), self.X(1753), self.Y(39.5),
-                            fill=T['muted'], width=max(1.5, self.L(2.0)))
-        self.hit('min2', 1728, 22, 32, 36)
+        if sys.platform == 'win32':
+            self.cv.create_line(self.X(1735), self.Y(39.5), self.X(1753), self.Y(39.5),
+                                fill=T['muted'], width=max(1.5, self.L(2.0)))
+            self.hit('min2', 1728, 22, 32, 36)
 
     def _draw_nav(self):
         T = self.T
@@ -4213,6 +4324,8 @@ class _UiMixin:
                       T['ink'], 'e', bold=True)
         note = tr('est_note_fmt', level=tr('lv%s' % self.level),
                   fmt=tr('fmt_%s_d' % self.fmt))
+        if self.fmt == 'zpg' and self.level in ('4', '5'):
+            note = tr('zpg_compatible' if self.settings.get('zpg_v16') else 'zpg_current')
         self.text(tx + tw2, sy + 436, note, 14, T['muted'], 'e', max_du=tw2)
 
         self._button('start', tx, sy + 463, tw2, 52, tr('btn_compress'), 'dark', 'compress',
@@ -5024,12 +5137,12 @@ class _EngineMixin:
         self.proc = None
         return rc, '\n'.join(keep)
 
-    def _cw(self, prog, exe, src, dst, pw, force, thr, lvl, backend, token):
+    def _cw(self, prog, exe, src, dst, pw, force, thr, lvl, backend, token, v16=False):
         res = {'kind': 'compress', 'token': token, 'ok': False, 'dst': dst, 'rc': -1}
         try:
             flags = ['-y'] if force else []
             if prog == 'core' and backend != 'legacy':
-                flags.append('--gpu' if backend == 'gpu' else '--cpu-pipeline')
+                flags.extend(_zpg_flags(backend, lvl, v16))
             cmd = build_cmd(prog, 'c', exe, src, dst, thr, lvl, flags)
             begin = time.perf_counter()
             rc, _log = self._run(cmd, env=child_env(pw))
@@ -5180,7 +5293,8 @@ class _EngineMixin:
                 return res
             return self._cw(t.get('engine', 'core'), exe, t['src'], t['dst'], t.get('pw', ''),
                             t.get('force', False), t.get('threads', self._threads()),
-                            t.get('level', self.level), t.get('backend', self.backend), token)
+                            t.get('level', self.level), t.get('backend', self.backend), token,
+                            v16=t.get('zpg_v16', False))
         return self._extract_task(t, token)
 
     def _extract_task(self, t, token):
@@ -5388,6 +5502,7 @@ class _EngineMixin:
             tasks.append({'kind': 'compress', 'name': os.path.basename(dst), 'src': it['path'],
                           'dst': dst, 'engine': 'pack' if self.fmt == 'pak' else 'core',
                           'level': self.level, 'backend': self.backend, 'force': False,
+                          'zpg_v16': self.fmt == 'zpg' and self.settings.get('zpg_v16', False),
                           'pw': self.password, 'orig': it['size'], 'files': it['files'],
                           'icon': it['icon'], 'ext': it['ext'] or self._ext().lstrip('.')})
         _seen = set()
@@ -5628,7 +5743,7 @@ class _EngineMixin:
 
     # -------------------------------------------------------------- 设置动作
     def _settings_action(self, key):
-        _toggle_keys = {'autostart': 'autostart', 'ctx': 'context_menu',
+        _toggle_keys = {'zpg_v16': 'zpg_v16', 'autostart': 'autostart', 'ctx': 'context_menu',
                         'open_after': 'open_after', 'confirm_overwrite': 'confirm_overwrite',
                         'confirm_merge': 'confirm_merge',
                         'ex_open_after': 'open_after_extract', 'ex_keep': 'keep_structure'}
@@ -5653,6 +5768,9 @@ class _EngineMixin:
             self._anim_to('seg_conflict', {'overwrite': 0, 'skip': 1, 'rename': 2}.get(key[9:], 0))
         elif key == 'open_after':
             self.settings['open_after'] = not self.settings.get('open_after', True)
+        elif key == 'zpg_v16':
+            self.settings['zpg_v16'] = not self.settings.get('zpg_v16', False)
+            self._est = self._est_key = None
         elif key == 'confirm_overwrite':
             self.settings['confirm_overwrite'] = not self.settings.get('confirm_overwrite', True)
         elif key == 'confirm_merge':
@@ -6131,6 +6249,8 @@ class _PagesMixin:
                     self.engine, 'seg_engine')
             toggle_row(ry + 351.0, tr('c_confirm_overwrite'), '', 'set:confirm_overwrite',
                        bool(self.settings.get('confirm_overwrite', True)))
+            toggle_row(ry + 436.0, tr('c_zpg_v16'), tr('c_zpg_v16_sub'), 'set:zpg_v16',
+                       bool(self.settings.get('zpg_v16', False)))
         elif self.sub == 'extract':
             toggle_row(rows_y[0], tr('ex_open_after'), '', 'set:ex_open_after',
                        bool(self.settings.get('open_after_extract', True)))
@@ -9953,6 +10073,10 @@ App._render_safe = _render_safe_rs
 
 
 def _on_configure_rs(self):
+    if sys.platform != 'win32':
+        # Native window manager handles resize on macOS/Linux; differential redraw is sub-millisecond.
+        self._dirty = True
+        return
     real_cv = _rs_real_cv(self)
     w, h = real_cv.winfo_width(), real_cv.winfo_height()
     if (w, h) == getattr(self, '_size', None):
@@ -10891,7 +11015,7 @@ def _ad_show_popup(self):
     title_text = entry.get('title') or ('广告 · 精选活动' if is_cn else 'Sponsored · Featured Offers')
     cta_text = entry.get('cta') or ('查看活动详情' if is_cn else 'View offers & details')
     title_lbl = tk.Label(bar, text=title_text,
-                         font=('Microsoft YaHei UI', 9), bg='#f4f6f9', fg='#374151', cursor='hand2')
+                         font=(FONT_FAMILY, 9), bg='#f4f6f9', fg='#374151', cursor='hand2')
     title_lbl.pack(side='left', padx=10)
     title_lbl.bind('<Button-1>', on_ad_click)
     title_lbl.bind('<Enter>', lambda e: (title_lbl.configure(fg='#2563eb', bg='#e8eefb'), bar.configure(bg='#e8eefb')))
@@ -10917,12 +11041,12 @@ def _ad_show_popup(self):
 
     link_lbl = tk.Label(foot,
                         text=(cta_text + ' →'),
-                        font=('Microsoft YaHei UI', 9, 'bold'), bg='#ffffff', fg='#2563eb', cursor='hand2')
+                        font=(FONT_FAMILY, 9, 'bold'), bg='#ffffff', fg='#2563eb', cursor='hand2')
     link_lbl.pack(side='left', padx=12)
     link_lbl.bind('<Button-1>', on_ad_click)
-    link_lbl.bind('<Enter>', lambda e: (link_lbl.configure(font=('Microsoft YaHei UI', 9, 'bold underline')),
+    link_lbl.bind('<Enter>', lambda e: (link_lbl.configure(font=(FONT_FAMILY, 9, 'bold underline')),
                                        foot.configure(bg='#f0f6ff'), link_lbl.configure(bg='#f0f6ff')))
-    link_lbl.bind('<Leave>', lambda e: (link_lbl.configure(font=('Microsoft YaHei UI', 9, 'bold')),
+    link_lbl.bind('<Leave>', lambda e: (link_lbl.configure(font=(FONT_FAMILY, 9, 'bold')),
                                        foot.configure(bg='#ffffff'), link_lbl.configure(bg='#ffffff')))
 
     win_w = img_w + 2

@@ -1,30 +1,35 @@
-# LightPress 测试报告导读
+# LightPress 基准与兼容性报告导读
 
-本目录集中存放项目的性能与兼容性测试报告，与软件本体（`gui/`、`src/`、`build/`、`dist/`）以及测试脚本（`tests/`）分开存放。
+本目录集中存放基准测试的原始 JSON 与可读报告，所有文件均已隐去具体 CPU 型号、内存容量、显卡型号与驱动版本，**压缩比、压缩/解压耗时、体积与 SHA-256 数值未做任何修改**。
 
-## 文件说明
+## 文件对照表
 
-| 文件 | 内容 | 说明 |
-|---|---|---|
-| `Silesia.md` | Silesia 全集基准报告（人类可读版） | 由 `python tests/report.py` 根据 `Silesia.json` 自动生成 |
-| `Silesia.json` | Silesia 27 次计时原始数据与汇总 | 含每次的字节数、压缩比、压缩/解压耗时、SHA-256、引擎计数与汇总中位数 |
-| `Compatibility.json` | 跨版本与加密兼容性检查 | 6 项检查（新读旧、旧读兼容、默认 GPU、加密、L1、L2），全部 `sha256_match: true` |
-| `silesia-sha256.json` | Silesia 12 个原始语料文件的官方字节数与 SHA-256 | 供 `tests/bench_silesia.py`、`tests/bench_silesia_gpu.py` 校验输入语料完整性 |
+| 文件 | 对应版本 / 内容 |
+|---|---|
+| **`Corpora-1.8.md` / `Corpora-1.8.json`** | **1.8 最新五语料基准（Canterbury / Calgary / enwik8 / enwik9 / Silesia，L5 三轮中位数，与上一版同机配对对比）** |
+| `Corpora-L4-1.8.json` | 上述五组语料的 L4 单轮检查数据（归档字节、压缩比、耗时） |
+| `Corpora-compat-1.8.json` | 跨版本交叉解压验证（1.8 产物由上一版解压等 7 组检查，全部通过） |
+| `corpora-sha256.json` | 五组语料输入文件的 SHA-256 校验清单 |
+| **`Silesia-1.7.md` / `Silesia-1.7.json`** | Silesia 全集 **CPU/GPU × L4/L5 三轮配对基准**。其中 **L5 压缩比 5.0682x（41,817,279 字节）的归档与 1.8 正式版逐字节相同**（已在 `Corpora-1.8` 中交叉验证） |
+| `silesia-sha256.json` | Silesia 全集 12 个原始文件的官方字节数与 SHA-256 清单 |
+| `Silesia.md` / `Silesia.json` | **1.6 历史基准报告**（Silesia 对照基线数据，用于 1.6 → 后续版本对照） |
+| `Compatibility.json` | 1.6 时代的跨版本与加密兼容性检查快照（6 项 `sha256_match: true`） |
 
-## 核心结论摘要
+## 关键 1.8 指标摘要
 
-| 档位 | 桌面版压缩比 | 新版 GPU 压缩比 | 桌面版耗时中位数 | 新版 GPU 耗时中位数 | 速度倍数 |
-|---|---:|---:|---:|---:|---:|
-| L3 | 3.66338 | 3.92035 | 2.453 s | 1.806 s | 1.358× |
-| L4 | 4.22816 | 4.70835 | 8.266 s | 3.950 s | 2.092× |
-| L5 | 4.45216 | 4.80185 | 6.829 s | 5.046 s | 1.353× |
+- **Silesia L5 压缩比**：**5.0682∶1**（41,817,279 B），CPU 与 GPU 产物逐字节一致；L5 压缩吞吐在配对基准中比 1.6 提升约 **10.76%**。
+- **Silesia L4 CPU**：压缩比 **4.8391∶1**（43,797,006 B），配对基准压缩中位 2.564 s（较 1.6 提升 25.91%）。
+- **五语料 L5（`Corpora-1.8`）**：Canterbury **6.4452x**、Calgary **4.3590x**、enwik8 **4.1943x**、enwik9 **4.8003x**、Silesia **5.0682x**。
 
-- 语料总大小：211,938,580 字节；测试线程参数：24。
-- 产生本报告的增强引擎 `build/zfuse-core.exe` SHA-256：`1fa73c787f19e410dcf9893cff04c2dd1ab5f1b86b1e60528c77cc06375a5121`（与报告 `program_sha256.dc2` 一致，引擎字节未改动）。
+## 复测命令
 
-## 隐私处理与数据真实性说明
+在项目根目录运行（需自行准备语料文件）：
 
-1. **数值零改动**：本次整理仅隐去硬件隐私信息，所有压缩比、压缩/解压耗时、吞吐、归档字节数、文件与归档 SHA-256、`summary` 汇总以及 `engine` 计数均与原始测量逐字段一致。
-2. **隐去的信息**：`Silesia.json` 各条记录的 `device_log` 删除了含 `ACCEL device=<显卡型号> ...` 的内部日志行；`Silesia.md` 隐去了具体 CPU 型号、内存容量、显卡型号和驱动版本号（保留概括性运行环境描述）。
-3. **源头同步修复**：`tests/report.py`、`tests/bench_silesia_gpu.py`、`tests/bench_gpu.py` 已同步修改，今后复测重新生成报告时不会再把显卡型号写入报告文件。
-4. **已归档的过时报告**：原 `results/GUI.json` 是项目改名前针对改名前旧版界面模块打包内容的哈希核验快照，其记录的文件名和源码哈希已不适用于当前 `lightpress_gui.py`。为既不篡改历史哈希、也不让它被误认为当前核验结果，已不再作为当前核验依据，仅作历史快照另行归档。
+~~~bash
+# 五语料 L5 基准（先准备语料，可用 python tests/get_corpora.py 下载公开语料）
+python tests/bench_corpora.py --levels 5 --rounds 3 --output reports/repeat-L5.json
+
+# 引擎全量回归与互读测试
+python tests/regress.py
+python tests/test_zip7z_posix.py
+~~~

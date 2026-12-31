@@ -32,13 +32,17 @@
 #include <wctype.h>
 #include <errno.h>
 #include <limits.h>
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include "posix_compat.h"
+#endif
 #include "zfuse-crypto.h"
 
 #define OUTBUF    (64u<<20)      /* 64MB 输出缓冲 */
 #define MAGIC     "PACK1"
-#define ZFUSE_VERSION "1.6.0"
+#define ZFUSE_VERSION "1.8.0"
 #define PMAX      (MAX_PATH*2)
 
 static int g_pen = 0;            /* 压缩侧：是否加密 */
@@ -614,13 +618,23 @@ static int in_u64(In *i, uint64_t *v){ return in_read(i,v,8); }
 static int join_rel(const wchar_t *wout, const char *u8, int L, wchar_t *full){
     wchar_t wrel[PMAX];
     int wn;
-    if(L<=0) return 0;
-    if(!u8rel_ok((const uint8_t*)u8,(size_t)L)) return 0;
+    if(L<=0){ fprintf(stderr,"bad path in archive (L<=0)\n"); return 0; }
+    if(!u8rel_ok((const uint8_t*)u8,(size_t)L)){
+        fprintf(stderr,"bad path in archive (u8rel_ok rejected L=%d first=%02x %02x)\n",L,(unsigned)(uint8_t)u8[0],(unsigned)(uint8_t)u8[1]);
+        return 0;
+    }
     wn=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,u8,L,wrel,PMAX-1);
-    if(wn<=0) return 0;
+    if(wn<=0){
+        fprintf(stderr,"bad path in archive (utf8 to wide failed L=%d err=%lu first=%02x %02x %02x)\n",
+                L,(unsigned long)GetLastError(),(unsigned)(uint8_t)u8[0],(unsigned)(uint8_t)u8[1],(unsigned)(uint8_t)u8[2]);
+        return 0;
+    }
     wrel[wn]=0;
-    if(wcslen(wout)+1+(size_t)wn+1>PMAX) return 0;
-    if(_snwprintf(full,PMAX,L"%s\\%s",wout,wrel)<0) return 0;
+    if(wcslen(wout)+1+(size_t)wn+1>PMAX){
+        fprintf(stderr,"bad path in archive (too long: wout=%zu wn=%d PMAX=%d)\n",wcslen(wout),wn,PMAX);
+        return 0;
+    }
+    if(_snwprintf(full,PMAX,L"%s\\%s",wout,wrel)<0){ fprintf(stderr,"bad path in archive (swprintf failed)\n"); return 0; }
     return 1;
 }
 
@@ -842,9 +856,15 @@ static int run_probe(const wchar_t *wfile){
     }
 }
 
+#ifdef _WIN32
 int main(void){
     int argc=0;
     wchar_t **argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+#else
+int main(int lp_argc, char **lp_argv){
+    int argc=lp_argc;
+    wchar_t **argv=posix_utf8_argv_to_wide(lp_argc, lp_argv);
+#endif
     if(!argv){ fprintf(stderr,"cannot read command line\n"); return 1; }
     if(argc>=2 && (wcscmp(argv[1],L"--version")==0 || wcscmp(argv[1],L"-V")==0)){
         printf("zfuse-pack %s\n",ZFUSE_VERSION);

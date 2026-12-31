@@ -38,17 +38,24 @@
 #include <wctype.h>
 #include <errno.h>
 #include <limits.h>
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include "posix_compat.h"
+#endif
 #include "zfuse-bwt.h"
 #include "zfuse-crypto.h"
 #include "zfuse-gpu.h"
 #include "zfuse-cm.h"
 
-#define ZFUSE_VERSION "1.6.0-dc2"
+#define ZFUSE_VERSION "1.8.0"
 /* These options never change the legacy encoder unless explicitly enabled. */
 enum { LEGACY=0, GPU_AUTO=1, GPU_STRICT=2, CPU_PIPELINE=3 };
 static int g_accel=LEGACY, g_adapter=-1;
+/* --v16 writes only payloads accepted by the previous enhanced decoder. */
+static int g_v16=0;
+#define EXTENDED (g_accel!=LEGACY && !g_v16 && g_level>=4)
 static ZGpu *g_device=NULL;
 static ZGpuStats g_stats;
 static volatile LONG g_predicted=0,g_fallback=0,g_raw_fast=0;
@@ -199,7 +206,11 @@ static inline void put32(uint8_t*p,uint32_t v){memcpy(p,&v,4);}
 static inline void put64(uint8_t*p,uint64_t v){memcpy(p,&v,8);}
 
 #if defined(_MSC_VER)
+#ifdef _WIN32
 #include <intrin.h>
+#else
+#include "lp_simd.h"
+#endif
 static inline uint32_t nbits32(uint32_t v){ unsigned long i; _BitScanReverse(&i,v); return (uint32_t)i; }
 #else
 static inline uint32_t nbits32(uint32_t v){ return 31u-(uint32_t)__builtin_clz(v); }  /* v>=1 */
@@ -597,6 +608,8 @@ static int prepare_links(Matcher *m,const uint8_t *s,size_t n,int *random_block)
     memset(m->head,0,g_hsize*sizeof(uint32_t));
     size_t hits=0;
     for(uint32_t i=0;i+4<=n;i++){
+        if(!hw && g_use_opt && i+52<=n)
+            __builtin_prefetch(m->head+h4(rd32(s+i+48)),1);
         uint32_t p=hw ? m->prev[i] : UINT32_MAX;
         if(p==UINT32_MAX){
             uint32_t h=h4(rd32(s+i));
@@ -623,7 +636,7 @@ static int prepare_links(Matcher *m,const uint8_t *s,size_t n,int *random_block)
 static inline int linked_search(Matcher *m,const uint8_t *s,size_t n,size_t pos,
                                 uint32_t *ml,uint32_t *md,int cap){
     uint32_t ptr=m->prev[pos],best=3;
-    int cnt=0,depth=g_use_opt?(g_level>=5?10:8):g_chain;
+    int cnt=0,depth=g_use_opt?(g_level>=5?5:4):g_chain;
     const uint32_t v=rd32(s+pos);
     size_t limit=n-pos;
     if(g_use_opt && limit>g_lencap) limit=g_lencap;
@@ -1095,9 +1108,39 @@ static uint32_t opt_rep_price(const Model*md,uint32_t st,uint32_t ps,uint32_t k)
     return p+((k==2)?BP0(md->isRepG2[st]):BP1(md->isRepG2[st]));
 }
 
+/* Query a second, wider prefix in the portion of the table not used by
+   the 2/3-byte matches. A hint is never accepted without comparing bytes.
+   The 4-byte chain still supplies the nearer and shorter candidates. */
+static inline unsigned opt_key8(const uint8_t *p){
+    uint64_t bits=rd64(p);
+    return (1u<<17)+(unsigned)((bits*UINT64_C(0xcf1bbcdcb7a56463))>>(g_hsize>=(1u<<22)?43:44));
+}
+static inline int opt_extend(Matcher *m,const uint8_t *src,size_t n,
+                             size_t q,uint32_t *ml,uint32_t *dist,int count){
+    /* This path is only enabled when head contains >= 2^21 entries.
+       m->head was cleared by the caller after preparing the chains. */
+    if(n-q<8 || count>=MAXCAND-2) return count;
+    if(n-q>=56)__builtin_prefetch(m->head+opt_key8(src+q+48),1);
+    unsigned key=opt_key8(src+q);
+    uint32_t h=m->head[key];
+    m->head[key]=(uint32_t)(q+1);
+    if(!h || h>q) return count;
+    size_t d=q-(h-1u);
+    if(d>g_maxoff || (count && d<=dist[count-1])) return count;
+    if(rd64(src+h-1)!=rd64(src+q))return count;
+    unsigned len=(unsigned)match_len_cap(src,n,q,d,g_lencap);
+    if(count && len<=ml[count-1])return count;
+    ml[count]=len;
+    dist[count]=(uint32_t)d;
+    return count+1;
+}
+
+
 static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,uint8_t*dst,size_t cap){
     if(n<64||cap<64) return 0;
     unsigned minlen=g_accel?2:4;
+    int longer=g_accel && g_level>=4 && g_hsize>=(1u<<21);
+    if(longer)memset(m->head+(1u<<17),0,(g_hsize/2)*sizeof(*m->head));
     if(g_accel)memset(m->head,0,(1u<<17)*sizeof(uint32_t));
     if((uint64_t)m->base+g_bsz>0xFFFFFFFFull){ memset(m->head,0,sizeof(uint32_t)*g_hsize); m->base=0; }
     else m->base+=g_bsz;
@@ -1121,7 +1164,7 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
 
         for(size_t p=0;p<avail;p++){
             size_t q=pos+p;
-            if(g_accel && q+32<n){
+            if(g_accel && q+36<=n){
                 uint32_t next=m->prev[q+32];
                 if(next && next<=q+32){
                     __builtin_prefetch(src+next-1);
@@ -1131,6 +1174,7 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
             }
             /* 每个位置都必须插进树里，所以查找不能被 price 不可达跳过 */
             int nm=g_accel?linked_search(m,src,n,q,ml+2,mdst+2,MAXCAND-2):bt4_search(m,src,n,q,rd32(src+q),ml,mdst,MAXCAND);
+            if(longer)nm=opt_extend(m,src,n,q,ml+2,mdst+2,nm);
             uint32_t *lp=ml,*dp0=mdst;
             if(g_accel){
                 uint32_t v=rd32(src+q),h2=v&65535,h3=65536+(((v&0xffffffu)*0x9e3779b1u)>>16);
@@ -1191,6 +1235,9 @@ static size_t encode_block_opt(Matcher*m,OptCtx*oc,const uint8_t*src,size_t n,ui
                 for(uint32_t k=0;k<4;k++){
                     size_t d=(size_t)o->reps[k]+1;
                     if(d>q) continue;
+                    /* A short rep0 is already covered above. In the enhanced
+                       parse, reject impossible reps before scanning 64 bits. */
+                    if(g_accel && ((rd32(src+q)^rd32(src+q-d))&65535u))continue;
                     /* 长度上限取 LEN_CAP：价格表只覆盖到 272，再长也用不上；
                      * 不设上限的话，重复数据上每个位置都要重扫几千字节，退化成二次复杂度 */
                     size_t l=match_len_cap(src,n,q,d,g_lencap);
@@ -1959,18 +2006,52 @@ typedef struct { uint64_t start; uint32_t size; } Cut;
 static Cut *cuts;
 static uint32_t frame_size(long k){return cuts?cuts[k].size:g_bsz;}
 static uint64_t frame_start(long k){ return cuts?cuts[k].start:(uint64_t)k*g_bsz; }
-/* Keep large dissimilar files separate, balance the last two parts, coalesce
-   small inputs. The archive header already records each frame's exact size. */
+/* Sample file contents before scheduling. Large blocks that contain a
+   lot of aligned binary records benefit from additional independent jobs.
+   Short samples never become part of the archive. */
+static int split_mixed_file(int i){
+    uint64_t n=g_f.sz[i];
+    if(n<(1u<<20))return 0;
+    RCache cache;
+    uint8_t buf[4096];
+    unsigned plain=0,zeros=0,digits=0;
+    rcache_init(&cache);
+    for(unsigned k=0;k<6;k++){
+        uint64_t at=((n-sizeof(buf))/13)*(2*k+1);
+        if(read_range(&cache,i,at,buf,sizeof(buf))){
+            rcache_close(&cache);return 0;
+        }
+        for(unsigned j=0;j<sizeof(buf);j++){
+            unsigned x=buf[j];plain+=(x-32<95 || x==9 || x==10 || x==13);
+            zeros+=x==0;digits+=x-48<10;
+        }
+    }
+    rcache_close(&cache);
+    const size_t total=6*sizeof(buf);
+    return plain<total*95/100 && zeros>total/64 && digits<total/5;
+}
+
+
+/* Coalesce small inputs. Balance the other frames and keep their
+   starts 8-byte aligned relative to the file where possible. */
 static int make_cuts(void){
-    size_t cap=(size_t)g_nblocks*5+4;
+    /* A handful of small files otherwise shares a single worker. Bound
+       the extra cuts by the number of full minimum-size groups. */
+    int small=EXTENDED && g_f.n>1 && g_total<=(8u<<20);
+    size_t minimum=small?(64u<<10):g_bsz/4;
+    size_t join_limit=small?(768u<<10):g_bsz;
+    size_t cap=(size_t)g_nblocks*5+4+(small?(size_t)(g_total>>16):0);
     if(cap>LONG_MAX || !(cuts=malloc(cap*sizeof(Cut)))) return 0;
     uint64_t origin=0;
     long k=0;
     for(int i=0;i<=g_f.n;i++){
         uint64_t end=i==g_f.n ? g_total : g_hdrlen+g_fstart[i], length=end-origin;
-        if(i!=g_f.n && (length<g_bsz/4 || (length<g_bsz && g_f.sz[i]<g_bsz/4))) continue;
+        if(i!=g_f.n && (length<minimum || (length<join_limit && g_f.sz[i]<minimum))) continue;
         if(!length) continue;
-        uint64_t count=(length+g_bsz-1)/g_bsz;
+        uint32_t limit=g_bsz;
+        if(EXTENDED && g_level>=5 && i && g_f.sz[i-1]>(9u<<20) && split_mixed_file(i-1))
+            limit=9u<<20;
+        uint64_t count=(length+limit-1)/limit;
 
         if((uint64_t)k+count>cap) return 0;
         for(uint64_t j=0;j<count;j++){
@@ -2050,7 +2131,7 @@ static DWORD WINAPI reader(LPVOID p){
 
 static uint32_t crc_stream(uint32_t crc,const uint8_t *p,size_t n);
 static int new_codec(const uint8_t *src,size_t sn,int bwt){
-    return bwt ? sn>=4 && !memcmp(src,"ZBW3",4) :
+    return bwt ? sn>=4 && (!memcmp(src,"ZBW3",4) || !memcmp(src,"ZBW4",4)) :
                  sn && src[0]>=4 && src[0]<=6;
 }
 
@@ -2108,7 +2189,7 @@ static DWORD WINAPI worker(LPVOID p){
         }
         if(g_accel && g_level>=3 && !cl && !raw_fast && rl>=16384){
             unsigned profile[6];
-            if(!m->prev) m->prev=malloc((size_t)g_bsz*4);
+            if(g_device && !m->prev) m->prev=malloc((size_t)g_bsz*4);
             int hw=g_device && m->prev && zg_features(g_device,b->raw,rl,profile,(uint16_t*)m->prev);
             if(!hw){
                 if(g_accel==GPU_STRICT){pack_fail();free(oc);free(bwtbuf);return 0;}
@@ -2116,9 +2197,9 @@ static DWORD WINAPI worker(LPVOID p){
                 zg_features(NULL,b->raw,rl,profile,NULL);
             }
             if(profile[4]){
-                cl=zcm_spatial(b->raw,rl,b->cmp,rl,profile[4],hw?(uint16_t*)m->prev:NULL);
+                cl=zcm_spatial(b->raw,rl,b->cmp,rl,profile[4],hw?(uint16_t*)m->prev:NULL,EXTENDED);
                 if(!cl && hw){
-                    size_t retry=zcm_spatial(b->raw,rl,b->cmp,rl,profile[4],NULL);
+                    size_t retry=zcm_spatial(b->raw,rl,b->cmp,rl,profile[4],NULL,EXTENDED);
                     if(retry){
                         if(g_accel==GPU_STRICT){pack_fail();free(oc);free(bwtbuf);return 0;}
                         InterlockedIncrement(&g_fallback);cl=retry;
@@ -2128,7 +2209,8 @@ static DWORD WINAPI worker(LPVOID p){
             /* Strong short contexts suit BWT. Avoid paying for two full
                encodes on the same block. The cheaper L3 uses it on
                numeric streams only. File names never enter this model. */
-            if(!cl && !g_no_bwt && (profile[2]>rl/5 ||
+            int short_frame=EXTENDED && rl<(2u<<20);
+            if(!cl && !g_no_bwt && !short_frame && (profile[2]>rl/5 ||
                     (g_level!=3 && profile[0]>rl*97/100 && profile[1]>rl/2 && profile[2]<rl/14))){
                 int permit=0;
                 if(g_bwt_permits>0){
@@ -2138,20 +2220,28 @@ static DWORD WINAPI worker(LPVOID p){
                     if(!g_abort){ g_bwt_inuse++; permit=1; }
                     LeaveCriticalSection(&g_cs);
                 }
-                if(!g_abort)cl=zfuse_bwt_encode3(b->raw,rl,b->cmp,rl);
+                if(!g_abort)
+                    cl=EXTENDED ? zfuse_bwt_encode4(b->raw,rl,b->cmp,rl)
+                                : zfuse_bwt_encode3(b->raw,rl,b->cmp,rl);
                 if(permit){
                     EnterCriticalSection(&g_cs); g_bwt_inuse--;
                     WakeConditionVariable(&g_cv_bwt); LeaveCriticalSection(&g_cs);
                 }
                 if(cl) accelerated_bwt=1;
             }
-            if(!cl && g_level>=4 && profile[5] && !filt && profile[3]<rl/100)cl=zcm_record(b->raw,rl,b->cmp,profile[5]);
+            if(!cl && g_level>=4 && profile[5] && !filt && profile[3]<rl/100)
+                cl=zcm_record(b->raw,rl,b->cmp,profile[5],EXTENDED);
+            if(!cl && EXTENDED && (g_level>=5 || short_frame) && profile[0]<rl/2 && !filt && profile[3]>=rl/100){
+                cl=zcm_enhanced(b->raw,rl,b->cmp,rl,1);
+            }
             if(!cl && (g_level==3 || (profile[0]<rl/2 && !filt))){
                 if(!prepare_links(m,b->raw,rl,&raw_fast)){pack_fail();free(oc);free(bwtbuf);return 0;}
                 if(raw_fast)InterlockedIncrement(&g_raw_fast);
                 else cl=oc?encode_block_opt(m,oc,b->raw,rl,b->cmp,rl):encode_block_rc(m,b->raw,rl,b->cmp,rl);
             }
-            if(!cl && g_level>=4 && !raw_fast)cl=zcm_encode(b->raw,rl,b->cmp,rl);
+            if(!cl && g_level>=4 && !raw_fast)
+                cl=EXTENDED ? zcm_enhanced(b->raw,rl,b->cmp,rl,0)
+                            : zcm_encode(b->raw,rl,b->cmp,rl);
             if(g_bwtlog)fprintf(stderr,"ROUTE block=%ld size=%zu elapsed=%.4f mode=%d coded=%zu\n",idx,rl,qnow()-tbeg,accelerated_bwt?10:cl?b->cmp[0]:0,cl);
             if(g_bwtlog)fprintf(stderr,"PROFILE %ld %u %u %u %u %u %u %d\n",idx,profile[0],profile[1],profile[2],profile[3],profile[4],profile[5],accelerated_bwt);
             if(!cl) cl=rl;
@@ -2719,9 +2809,14 @@ static int run_pack(const wchar_t*wsrc,const wchar_t*wout,int nt,
     size_t thr_per=(size_t)g_hsize*4 + (g_accel? (size_t)g_bsz*4 : g_use_bt4? g_winsz*8 : g_winsz*4) + 16384*sizeof(Seq)
                    + (g_use_opt? sizeof(OptCtx) : 0) + (g_use_bwt? ((size_t)g_bsz+g_bsz/8+4096) : 0);
     int adaptive=g_accel && g_level>=3;
-    if(adaptive && g_level>=4)thr_per+=(size_t)(56u<<20)+g_bsz;
+    size_t cm_scratch=adaptive && g_level>=4 ? (size_t)(57u<<20)+g_bsz : 0;
+    thr_per+=cm_scratch;
     size_t budget=mem_budget_bytes();
-    size_t bwt_per=adaptive?(size_t)g_bsz*26+(2u<<20):(size_t)g_bsz*10+(2u<<20);
+    /* Compact SA-IS uses 4n for SA (including reduced texts and
+       output), <=4n for LMS lists and <=8n for recursive buckets.
+       The worker's CM scratch and its suffix sort are mutually exclusive. */
+    size_t bwt_per=adaptive?(size_t)g_bsz*16+(2u<<20):(size_t)g_bsz*10+(2u<<20);
+    if(adaptive)bwt_per=bwt_per>cm_scratch ? bwt_per-cm_scratch : 1;
     size_t reserve=adaptive && !g_no_bwt?bwt_per:0;
     size_t need=0;
     for(;;){
@@ -3646,16 +3741,23 @@ static void usage_core(void){
         "options: -e, --encrypt   type a password (ZPK3); ZFUSE_PASS env also enables it\n"
         "         -y, --force     overwrite an existing file / merge into a non-empty folder\n"
         "         -t, --threads N worker threads (same as the positional thread count)\n"
+        "         --v16           write v1.6-compatible enhanced payloads\n"
         "         --no-bwt        experimental: disable the BWT block mode\n"
         "         --json          machine-readable progress/finish JSON lines on stdout\n"
         "probe prints ZPK2, ZPG1 or ZPK3; test verifies the whole archive without writing files.\n");
 }
 
+#ifdef _WIN32
 int main(void){
     /* 命令行按 Unicode 取：narrow argv 要过系统 ANSI 代码页，
      * 代码页里没有的字符（中文、特殊符号）会被换成 '?'，路径直接坏掉。 */
     int argc=0;
     wchar_t **argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+#else
+int main(int lp_argc, char **lp_argv){
+    int argc=lp_argc;
+    wchar_t **argv=posix_utf8_argv_to_wide(lp_argc, lp_argv);
+#endif
     if(!argv){ fprintf(stderr,"cannot read command line\n"); return 1; }
 
     if(argc>=2 && (wcscmp(argv[1],L"--version")==0 || wcscmp(argv[1],L"-V")==0)){
@@ -3757,6 +3859,7 @@ int main(void){
                 }
                 continue;
             }
+            if(!wcscmp(t,L"--v16")){ g_v16=1; continue; }
             if(!wcscmp(t,L"--no-bwt")){ g_no_bwt=1; continue; }
             if(!wcscmp(t,L"--json")){ g_json=1; continue; }
             if(!wcscmp(t,L"--threads") || !wcscmp(t,L"-t")){

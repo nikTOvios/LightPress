@@ -1,56 +1,42 @@
 <div align="center">
   <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/gui/assets/lp/logo-rounded.png" alt="LightPress Logo" width="96">
   <h1>LightPress</h1>
-  <p><b>A modern lossless compressor for Windows</b><br>Native enhanced engine · DirectCompute GPU acceleration · ZIP / 7z support</p>
+  <p><b>Cross-platform lossless archiver</b><br>Custom enhanced engine · DirectCompute GPU on Windows · Native format interop across Windows, macOS & Linux · ZIP / 7z support</p>
   <p>
     <a href="https://github.com/nikTOvios/LightPress/releases/latest"><img src="https://img.shields.io/github/v/release/nikTOvios/LightPress?color=2f7cf6&label=release" alt="Release"></a>
     <a href="https://github.com/nikTOvios/LightPress/releases"><img src="https://img.shields.io/github/downloads/nikTOvios/LightPress/total?color=brightgreen" alt="Downloads"></a>
     <a href="https://github.com/nikTOvios/LightPress/stargazers"><img src="https://img.shields.io/github/stars/nikTOvios/LightPress?style=social" alt="Stars"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%20x64-blue?logo=windows" alt="Platform">
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Platform">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License"></a>
   </p>
   <p>
     <a href="README.md">简体中文</a> | <b>English</b>
   </p>
-  <p>
-    <a href="https://github.com/nikTOvios/LightPress/releases/latest"><b>Download Installer</b></a> ·
-    <a href="reports/Silesia.md"><b>Silesia Benchmark</b></a> ·
-    <a href="docs/engine-enhancements.md">Engine Notes</a> ·
-    <a href="docs/gpu-acceleration.md">GPU Notes</a>
-  </p>
 </div>
 
----
+## Highlights in 1.8.0
+
+- **Better ratios and faster compression**: Silesia L5 ratio improves from 4.8019x (1.6) to **5.0682x** (41,817,279 bytes, ~5.26% smaller archive); L4 CPU compression throughput is ~25.9% faster vs 1.6. New compact SA-IS suffix sorting with memory reuse and improved context-mixing models.
+- **Faster small-folder workloads**: multi-file inputs up to 8 MiB are grouped by file boundaries in L4/L5; Canterbury and Calgary L5 compression are ~70% and ~47% faster.
+- **Legacy 1.6 compatibility switch**: enable "让 1.6 版也能解压 ZPG" (or `--v16`) to make ZPG archives readable by LightPress 1.6.
+- **Native macOS & Linux support**: native `.zpg` / `.zp` / `.pak` and encrypted archives are interoperable across Windows, macOS (Apple Silicon & Intel) and Linux. Windows keeps DirectCompute GPU acceleration; macOS and Linux use the same enhanced CPU pipeline.
 
 ## Screenshot
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/docs/screenshot-main.png" alt="LightPress Main Window" width="860">
+  <img src="https://raw.githubusercontent.com/nikTOvios/LightPress/main/docs/screenshot-main.png" alt="LightPress 1.8.0" width="860">
 </p>
 
-## Features
+## Benchmarks
 
-- **Multi-format**: native enhanced `.zpg`, compatible `.zp`, pack-only `.pak`, plus standard **ZIP** and **7z** compression and extraction.
-- **Enhanced codecs & dual paths**: LZ / SA-IS BWT, range coding and context mixing; DirectCompute GPU acceleration with automatic CPU fallback.
-- **Strong compression ratio**: reaches **4.8019:1** (44,136,824 bytes) at default L5 on the Silesia corpus, beating 7-Zip `-mx5` (4.2732x).
-- **Security**: PBKDF2-HMAC-SHA256 (600,000 iterations) + AES-256-CTR + per-chunk HMAC-SHA256; passphrases never appear on command lines; encrypted ZIP extraction supported.
-- **Transactional & safe paths**: writes `.lightpress-tmp-*` files before atomic replacement; blocks absolute paths, `..` traversal and reparse points on extraction.
-- **Desktop polish**: Chinese/English UI, history panel, minimize-to-tray, smooth window resizing, and a GitHub Star card on the About tab.
+Silesia corpus (12 files, **211,938,580** bytes, whole-directory archive). LightPress rows are new 1.8 measurements; **7-Zip and zstd rows retain their historical measurements** per project policy.
 
-## Benchmarks (Silesia Corpus)
-
-Corpus: official Silesia set (12 files, **211,938,580** bytes). Ratio = uncompressed size ÷ archive size.
-
-**Highlights**: **L5 achieves 4.8019x**, about **12.37% higher ratio than 7-Zip `-mx5`** (4.2732x) and **10.31% higher than `-mx9`** (4.3530x). For daily use **L4** (4.7084x, 3.95 s GPU median) balances size and speed.
-
-| Compressor / Level | Output (bytes) | Ratio | Compress | Decompress |
+| Compressor / Level | Bytes | Ratio | Compress | Decompress |
 |---|---:|---:|---:|---:|
-| **LightPress L5 (GPU)** | **44,136,824** | **4.8019x** | **5.046 s** | **3.343 s** |
-| **LightPress L5 (CPU)** | **44,137,408** | **4.8018x** | **4.733 s** | **3.414 s** |
-| LightPress L4 (GPU) | 45,013,318 | 4.7084x | 3.950 s | 3.212 s |
-| LightPress L4 (CPU) | 45,012,465 | 4.7084x | 3.482 s | 3.212 s |
-| LightPress L3 (GPU) | 54,061,128 | 3.9204x | 1.806 s | 0.635 s |
-| LightPress L3 (CPU) | 54,066,571 | 3.9200x | 1.444 s | 0.712 s |
+| **LightPress L5 (GPU)** | **41,817,279** | **5.0682x** | **4.245 s** | **4.091 s** |
+| **LightPress L5 (CPU)** | **41,817,279** | **5.0682x** | **3.826 s** | **4.048 s** |
+| LightPress L4 (GPU) | 43,788,538 | 4.8400x | 2.811 s | 2.588 s |
+| LightPress L4 (CPU) | 43,797,006 | 4.8391x | 2.564 s | 2.627 s |
 | 7-Zip -mx1 | 59,126,555 | 3.5845x | 0.68 s | 0.21 s |
 | 7-Zip -mx3 | 56,392,855 | 3.7583x | 2.84 s | 0.31 s |
 | 7-Zip -mx5 | 49,597,393 | 4.2732x | 22.08 s | 0.95 s |
@@ -60,49 +46,38 @@ Corpus: official Silesia set (12 files, **211,938,580** bytes). Ratio = uncompre
 | zstd -9 | 59,241,540 | 3.5775x | 3.51 s | — |
 | zstd -19 | 52,910,409 | 4.0056x | 76.48 s | — |
 
-> **Data provenance**
-> - **LightPress rows**: fresh whole-directory measurements of the current version (24 threads, median of 3 runs, native `.zpg` format), replacing older figures.
-> - **7-Zip & zstd rows**: retained from earlier historical runs (7-Zip: 24 threads whole-directory; zstd: per-file sum, single-threaded, decompression time not recorded and shown as `—`).
-> - Timings vary across measurement dates due to machine load and are provided for reference; **compression ratios on the same corpus are directly comparable**. Native `.zpg` archives require this version to extract; use **Compatibility** mode (`.zp`) for older tools.
-> - Environment: Windows x64 (24 threads), MinGW-w64 GCC 15.2.0, 7-Zip 26.06, zstd 1.5.7 (CPU/GPU model names omitted for privacy).
-> - Full per-round details and reproduction steps: [`reports/Silesia.md`](reports/Silesia.md) and [`reports/README.md`](reports/README.md). Cross-version compatibility checks: [`reports/Compatibility.json`](reports/Compatibility.json).
+### 1.8.0 five-corpus L5 results (median of 3 runs, CPU L5)
 
-## Download & Install
+| Corpus | Archive bytes | Ratio | Compress | Decompress | Throughput (MiB/s) |
+|---|---:|---:|---:|---:|---:|
+| Canterbury | 436,104 | 6.4452x | 0.187 s | 0.234 s | 14.3 |
+| Calgary | 720,729 | 4.3590x | 0.257 s | 0.356 s | 11.7 |
+| enwik8 | 23,841,820 | 4.1943x | 2.390 s | 2.302 s | 39.9 |
+| enwik9 | 208,320,393 | 4.8003x | 18.978 s | 10.546 s | 50.3 |
+| Silesia | 41,817,279 | 5.0682x | 3.847 s | 4.356 s | 52.5 |
 
-Download from **[Releases (latest)](https://github.com/nikTOvios/LightPress/releases/latest)**:
+Full methodology and per-run data: [`reports/README.md`](reports/README.md) and [`reports/Corpora-1.8.md`](reports/Corpora-1.8.md). Hardware model names and driver versions are intentionally redacted for privacy.
 
-- `LightPress-Setup-1.6.0.exe` — graphical installer (no admin rights required, installs to `%LOCALAPPDATA%\Programs\LightPress`, only 4 clean files plus shortcuts and an uninstaller).
-- `LightPress-Setup-1.6.0.exe.sha256` — SHA-256 checksum file.
+## Downloads (v1.8.0)
 
-Expected installer SHA-256: `ea8647665791c5200e2fa04e66f57afa1a505fe2884f065774fcab11d47f985e`
+See the **[latest release](https://github.com/nikTOvios/LightPress/releases/latest)**:
 
-Verify in PowerShell:
+- **Windows x64**: `LightPress-Setup-1.8.0.exe` (clean GUI installer, no admin required) or portable `LightPress-1.8.0-windows-x86_64.exe`.
+- **macOS Apple Silicon (M1–M4)**: `LightPress-1.8.0-macos-arm64.app.zip` — first launch: right-click `LightPress.app` → **Open** (ad-hoc signed, not notarized).
+- **macOS Intel**: `LightPress-1.8.0-macos-x86_64.app.zip` — right-click → **Open** on first launch.
+- **Linux x86_64**: `LightPress-1.8.0-linux-x86_64.tar.gz` — extract and run `bash install.sh` (installs into `~/.local/opt/LightPress` without root). ZIP/7z support uses system `libarchive` (e.g. `sudo apt-get install libarchive13`).
 
-~~~powershell
-Get-FileHash .\LightPress-Setup-1.6.0.exe -Algorithm SHA256
-~~~
+## Build from source
 
-## Build & Test from Source
+- **Windows**: MinGW-w64 GCC + Python 3.11+ (`PyInstaller`, `Pillow`) → run `.\build-single.ps1`, then `python tests/regress.py`.
+- **Linux / macOS**:
+  ```bash
+  python3 scripts/build_posix.py
+  python3 scripts/package_posix.py
+  python3 tests/regress.py
+  python3 tests/test_zip7z_posix.py
+  ```
 
-Requirements: Windows x64, MinGW-w64 GCC (static linking), Python 3.11+, PyInstaller, Pillow.
+## Compatibility & License
 
-~~~powershell
-.\build-single.ps1 -UseBuiltEngines
-python .\tests\regress.py
-python .\tests\test_gui_gpu.py
-python .\tests\report.py
-~~~
-
-## Naming & Compatibility
-
-The product name is **LightPress**. A few remaining `zfuse` identifiers are intentional compatibility contracts (engine binary names such as `zfuse-core.exe`, `ZFUSE_PASS`, and cryptographic HMAC labels such as `"zfuse-frame-v1"`). Changing them would break existing encrypted archives, so they are kept unchanged. Legacy settings are migrated non-destructively to `%APPDATA%\LightPress` on first run.
-
----
-
-## Contributing & Support
-
-Issues, pull requests and suggestions are welcome. If you find LightPress useful, a **Star** at [nikTOvios/LightPress](https://github.com/nikTOvios/LightPress) is appreciated!
-
-## License
-
-Released under the [MIT](LICENSE) license.
+A few `zfuse` names in C sources and environment variables (e.g. `ZFUSE_PASS`, engine binary interface names, `"zfuse-frame-v1"` auth tag) are part of the on-disk encryption/compatibility contract and are kept intentionally. Licensed under [MIT](LICENSE).

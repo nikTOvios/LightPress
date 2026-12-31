@@ -1,0 +1,101 @@
+{
+  "level": 5,
+  "threads": 24,
+  "program_sha256": {
+    "base": "764b6f5f4c5ba8553ca45dcea5cd6a7861a68e1fd3452014579aa18e4d4a28b5",
+    "new": "47d9e8e9b0b291fecaf4e5d04066562cfa8f0dedd10e9b7d67faa2b5f723bede"
+  },
+  "checks": [
+    {
+      "suite": "canterbury",
+      "writer": "new",
+      "reader": "base",
+      "flag": "--gpu-required",
+      "gpu_tiles": 6,
+      "gpu_fallback": 0,
+      "archive_bytes": 436104,
+      "archive_sha256": "7bf3012e9e1a802d3b275573b3544adfe496d657a333f89b9a93537dbca41841",
+      "files": 11,
+      "restored_bytes": 2810784,
+      "sha256_ok": true
+    },
+    {
+      "suite": "canterbury",
+      "writer": "base",
+      "reader": "new",
+      "flag": "--cpu-pipeline",
+      "gpu_tiles": 0,
+      "gpu_fallback": 0,
+      "archive_bytes": 442502,
+      "archive_sha256": "f761f3a53bbf02807dc6c7e91762f39e4e88fae5fc1e1c506258d0de368858d5",
+      "files": 11,
+      "restored_bytes": 2810784,
+      "sha256_ok": true
+    },
+    {
+      "suite": "calgary",
+      "writer": "new",
+      "reader": "base",
+      "flag": "--gpu-required",
+      "gpu_tiles": 10,
+      "gpu_fallback": 0,
+      "archive_bytes": 720729,
+      "archive_sha256": "0a166ffcfeed1930fb28c3278d2fa9e27e37197f529b44b5d679293b48c427cb",
+      "files": 14,
+      "restored_bytes": 3141622,
+      "sha256_ok": true
+    },
+    {
+      "suite": "calgary",
+      "writer": "base",
+      "reader": "new",
+      "flag": "--cpu-pipeline",
+      "gpu_tiles": 0,
+      "gpu_fallback": 0,
+      "archive_bytes": 723489,
+      "archive_sha256": "d1bda325664b46434767a596b3710de8dacd28ff3cb4f1239a231f4b811450c6",
+      "files": 14,
+      "restored_bytes": 3141622,
+      "sha256_ok": true
+    },
+    {
+      "suite": "enwik8",
+      "writer": "new",
+      "reader": "base",
+      "flag": "--gpu-required",
+      "gpu_tiles": 6,
+      "gpu_fallback": 0,
+      "archive_bytes": 23841820,
+      "archive_sha256": "4f3cd53dd8ad78400cb21c4ff51ca2933c5d9c61cd01dbfa62298e26e198f669",
+      "files": 1,
+      "restored_bytes": 100000000,
+      "sha256_ok": true
+    },
+    {
+      "suite": "silesia",
+      "writer": "new",
+      "reader": "base",
+      "flag": "--gpu-required",
+      "gpu_tiles": 23,
+      "gpu_fallback": 0,
+      "archive_bytes": 41817279,
+      "archive_sha256": "f347964623066fd3c605c6389a9449fdb949e55136181f0743665f69a8daac29",
+      "files": 12,
+      "restored_bytes": 211938580,
+      "sha256_ok": true
+    },
+    {
+      "suite": "enwik9",
+      "writer": "new",
+      "reader": "base",
+      "flag": "--gpu-required",
+      "gpu_tiles": 60,
+      "gpu_fallback": 0,
+      "archive_bytes": 208320393,
+      "archive_sha256": "979715348c059a064d19bcd1e7203018c640b77e102ac210cc9d63c1f2f06805",
+      "files": 1,
+      "restored_bytes": 1000000000,
+      "sha256_ok": true
+    }
+  ]
+}

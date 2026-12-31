@@ -8,8 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include "posix_compat.h"
+#endif
 #include "zfuse-crypto.h"
 
 /* ================= 小工具 ================= */
@@ -48,12 +52,16 @@ static int ct_memcmp(const uint8_t *a, const uint8_t *b, size_t n)
 /* ================= 随机源 ================= */
 int zfuse_random(uint8_t *buf, size_t n)
 {
+#ifdef _WIN32
     while (n > 0) {
         ULONG ask = (n > 0x40000000u) ? 0x40000000u : (ULONG)n;
         if (BCryptGenRandom(NULL, buf, ask, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return -1;
         buf += ask; n -= ask;
     }
     return 0;
+#else
+    return posix_random_bytes(buf, n);
+#endif
 }
 
 /* ================= SHA-256 ================= */
@@ -500,6 +508,39 @@ int zfuse_get_password(uint8_t *buf, size_t cap, const char *prompt)
     }
     zfuse_secure_wipe(w, sizeof(w));
     if (!prompt) return 0;
+#ifndef _WIN32
+    if (prompt) {
+        fputs(prompt, stderr);
+        fflush(stderr);
+    }
+    {
+        char line[2048];
+        struct termios oldt, newt;
+        int have_tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &oldt) == 0;
+        if (have_tty) { newt = oldt; newt.c_lflag &= ~(tcflag_t)ECHO; tcsetattr(STDIN_FILENO, TCSANOW, &newt); }
+        if (fgets(line, sizeof(line), stdin) == NULL) {
+            if (have_tty) tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+            zfuse_secure_wipe(w, sizeof(w));
+            return -1;
+        }
+        if (have_tty) tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+        fputs("\n", stderr);
+        fflush(stderr);
+        int capw = MultiByteToWideChar(CP_UTF8, 0, line, -1, NULL, 0);
+        if (capw <= 1) { zfuse_secure_wipe(w, sizeof(w)); return 0; }
+        wchar_t *tmpw = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)capw);
+        if (!tmpw) { zfuse_secure_wipe(w, sizeof(w)); return -1; }
+        MultiByteToWideChar(CP_UTF8, 0, line, -1, tmpw, capw);
+        int got = capw - 1;
+        while (got > 0 && (tmpw[got - 1] == L'\r' || tmpw[got - 1] == L'\n')) got--;
+        int m = (got > 0) ? WideCharToMultiByte(CP_UTF8, 0, tmpw, got, (char *)buf, (int)cap, NULL, NULL) : 0;
+        memset(tmpw, 0, sizeof(wchar_t) * (size_t)capw);
+        free(tmpw);
+        memset(line, 0, sizeof(line));
+        zfuse_secure_wipe(w, sizeof(w));
+        return (m > 0) ? m : (got == 0 ? 0 : -1);
+    }
+#else
     {
         HANDLE hi = GetStdHandle(STD_INPUT_HANDLE);
         HANDLE he = GetStdHandle(STD_ERROR_HANDLE);
@@ -526,6 +567,7 @@ int zfuse_get_password(uint8_t *buf, size_t cap, const char *prompt)
         zfuse_secure_wipe(w, sizeof(w));
         return (m > 0) ? m : -1;
     }
+#endif
 }
 
 uint32_t zfuse_kdf_default_iters(void)

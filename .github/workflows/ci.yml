@@ -37,3 +37,6 @@ jobs:
         run: python3 scripts/build_posix.py
       - name: Regression
         run: python tests/regress.py
+      - name: ZIP/7z POSIX tests
+        if: runner.os != 'Windows'
+        run: python3 tests/test_zip7z_posix.py

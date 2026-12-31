@@ -1,27 +1,39 @@
 name: CI
 on:
-  push:
-    branches: [main]
+  push: {branches: [main]}
   pull_request:
+  workflow_dispatch:
+permissions: {contents: read}
 jobs:
   build-test:
-    runs-on: windows-latest
+    name: Build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix: {os: [windows-latest, ubuntu-latest, macos-latest]}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env: {PYTHONIOENCODING: utf-8}
     steps:
       - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          install: mingw-w64-x86_64-gcc
-      - name: Build engine
+        with: {persist-credentials: false}
+      - name: Setup MSYS2
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with: {msystem: MINGW64, install: mingw-w64-x86_64-gcc}
+      - name: Build Windows engine
+        if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
           mkdir -p build
-          gcc -O3 -flto=auto -fno-strict-aliasing -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -I src -o build/zfuse-core.exe src/zfuse-core.c src/zfuse-gpu.c src/zfuse-cm.c -ld3d11 -ldxgi -ldxguid src/zfuse-bwt.c src/zfuse-crypto.c -lshell32 -lbcrypt
-          gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -o build/zfuse-pack.exe src/zfuse-pack.c src/zfuse-crypto.c -lshell32 -lbcrypt
+          gcc -O3 -flto=auto -fno-strict-aliasing -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -I src -o build/zfuse-core.exe src/zfuse-core.c src/zfuse-gpu.c src/zfuse-cm.c src/zfuse-crypto.c -ld3d11 -ldxgi -ldxguid -lshell32 -lbcrypt
+          gcc -O3 -Wall -Wextra -D_WIN32_WINNT=0x0601 -fstack-protector-strong -static -I src -o build/zfuse-pack.exe src/zfuse-pack.c src/zfuse-crypto.c -lshell32 -lbcrypt
+      - name: POSIX deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gcc python3-tk libarchive-dev
       - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Regression tests
+        with: {python-version: "3.11"}
+      - name: Build POSIX engine
+        if: runner.os != 'Windows'
+        run: python3 scripts/build_posix.py
+      - name: Regression
         run: python tests/regress.py
-        env:
-          PYTHONIOENCODING: utf-8

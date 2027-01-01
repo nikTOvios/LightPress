@@ -15,3 +15,8 @@ dist/*.zip
 *.spec
 build/corpora/
 build/lab/
+
+# Local context-menu build artifacts (packaged into release binaries)
+shell_ext/build/
+shell_ext/payload/
+shell_ext/assets/__pycache__/

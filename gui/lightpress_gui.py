@@ -1479,6 +1479,12 @@ def load_settings():
                 s[k] = v if isinstance(v, str) else ''
     except Exception:
         pass
+    if sys.platform == 'win32':
+        try:
+            import shell_integration
+            s['context_menu'] = bool(shell_integration.is_enabled())
+        except Exception:
+            pass
     return s
 
 
@@ -5867,31 +5873,14 @@ class _EngineMixin:
         if sys.platform != 'win32':
             return False
         try:
-            import winreg
-            base = r'Software\Classes\*\shell'
-            if on:
-                if getattr(sys, 'frozen', False):
-                    exe = '"%s"' % sys.executable
+            import shell_integration
+            ok, mode, _detail = shell_integration.set_context_menu_enabled(bool(on))
+            if on and ok:
+                if mode == 'classic':
+                    self._toast_show('已启用经典右键菜单（显示更多选项 / 经典菜单中）')
                 else:
-                    exe = '"%s" "%s"' % (sys.executable, os.path.join(HERE, 'lightpress_gui.py'))
-                for verb, title, arg in (('LightPressCompress', '压缩为 ZPG/ZP', '--add'),
-                                         ('LightPressExtract', '用轻压解压', '--extract')):
-                    k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, base + '\\' + verb)
-                    winreg.SetValueEx(k, None, 0, winreg.REG_SZ, title)
-                    winreg.SetValueEx(k, 'Icon', 0, winreg.REG_SZ, exe.split('"')[1])
-                    c = winreg.CreateKey(k, 'command')
-                    winreg.SetValueEx(c, None, 0, winreg.REG_SZ, '%s %s "%%1"' % (exe, arg))
-                    winreg.CloseKey(c)
-                    winreg.CloseKey(k)
-            else:
-                for verb in ('LightPressCompress', 'LightPressExtract'):
-                    try:
-                        winreg.DeleteKey(winreg.HKEY_CURRENT_USER,
-                                         base + '\\' + verb + '\\command')
-                        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, base + '\\' + verb)
-                    except FileNotFoundError:
-                        pass
-            return True
+                    self._toast_show('右键菜单已开启：右键压缩包即可解压到此处 / 智能解压')
+            return bool(ok)
         except Exception:
             return False
 
@@ -11127,6 +11116,16 @@ def main():
         return _sysarchive_worker_main()
     if '--selftest' in argv:
         return selftest()
+    if '--shell-extract' in argv:
+        import shell_integration
+        rc = shell_integration.run_shell_extract(globals(), argv)
+        try:
+            close_pool = globals().get('_sa_pool_close_all')
+            if close_pool:
+                close_pool()
+        except Exception:
+            pass
+        return rc
     if sys.platform == 'win32':
         # 高分屏按物理像素绘制，避免系统整体放大导致文字发虚
         try:
@@ -11161,6 +11160,14 @@ def main():
             app.add_items([argv[i + 1]])
         elif a == '--extract' and i + 1 < len(argv):
             app.open_archive(argv[i + 1])
+    if sys.platform == 'win32' and app.settings.get('context_menu'):
+        def _sync_shell_menu():
+            try:
+                import shell_integration
+                shell_integration.sync_startup(app.settings)
+            except Exception:
+                pass
+        threading.Thread(target=_sync_shell_menu, daemon=True, name='lp-shell-startup-sync').start()
     root.mainloop()
     return 0
 

@@ -76,17 +76,27 @@ $pyi = @(
     '--add-data', "$adDir;assets/ads",
     '--add-binary', "$core;.",
     '--add-binary', "$pack;.",
+    '--hidden-import', 'shell_integration',
     '--distpath', $oneDist,
     '--workpath', $oneWork,
     '--specpath', $oneSpecDir,
     (Join-Path $root 'gui/lightpress_gui.py')
 )
+$shellPayload = Join-Path $root 'shell_ext/payload'
+if ((Test-Path (Join-Path $shellPayload 'lp_shell_ext.dll')) -and (Test-Path (Join-Path $shellPayload 'AppxManifest.xml'))) {
+    $pyi += @('--add-data', "$shellPayload;shell_ext_payload")
+} else {
+    Say '[提示] 未找到 shell_ext/payload，右键菜单将使用经典注册表回退模式（可用 python scripts/build_shell_msix.py 生成一级菜单载荷）'
+}
 & $Python -m PyInstaller @pyi
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller OneDir 打包失败' }
 
 $outDir = Join-Path $root 'dist/LightPress'
 $outExe = Join-Path $outDir 'LightPress.exe'
 if (-not (Test-Path $outExe)) { throw "未生成 OneDir 主程序：$outExe" }
+if (Test-Path (Join-Path $root 'LICENSE')) {
+    Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $outDir 'LICENSE') -Force
+}
 
 Say '[3/4] 核对 OneDir 内嵌引擎与版本资源'
 foreach ($pair in @(@('build/zfuse-core.exe', 'zfuse-core.exe'), @('build/zfuse-pack.exe', 'zfuse-pack.exe'))) {

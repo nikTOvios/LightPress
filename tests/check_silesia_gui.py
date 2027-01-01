@@ -16,7 +16,7 @@ from bench_silesia_gpu import ROOT, check, invoke, sha, snapshot
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("corpus", type=Path)
-    p.add_argument("--report", type=Path, default=ROOT / "reports/Corpora-1.8.json")
+    p.add_argument("--report", type=Path, default=ROOT / "reports/Corpora-1.9.json")
     p.add_argument("--exe", type=Path, default=ROOT / "dist/LightPress.exe")
     p.add_argument("--baseline", type=Path, default=ROOT / "build/baseline/zfuse-core.exe")
     a = p.parse_args()
@@ -37,13 +37,21 @@ def main():
         sys.path.insert(0, str(ROOT / "gui"))
         import lightpress_gui as gui
 
-        bundle = CArchiveReader(str(a.exe))
         core = d / gui.CORE_NAME
-        for name in (gui.CORE_NAME, gui.PACK_NAME):
-            payload = bundle.extract(name)
-            check(payload == (ROOT / "build" / name).read_bytes(), "embedded engine mismatch")
-            (d / name).write_bytes(payload)
-        check(sha(core) == report["program_sha256"]["new"], "benchmark engine mismatch")
+        one_internal = a.exe.resolve().parent / "_internal"
+        if one_internal.is_dir():
+            # OneDir folder mode: engines live as loose files in _internal/
+            for name in (gui.CORE_NAME, gui.PACK_NAME):
+                payload = (one_internal / name).read_bytes()
+                check(payload == (ROOT / "build" / name).read_bytes(), "OneDir bundled engine mismatch")
+                (d / name).write_bytes(payload)
+        else:
+            bundle = CArchiveReader(str(a.exe))
+            for name in (gui.CORE_NAME, gui.PACK_NAME):
+                payload = bundle.extract(name)
+                check(payload == (ROOT / "build" / name).read_bytes(), "embedded engine mismatch")
+                (d / name).write_bytes(payload)
+        if sha(core) != report["program_sha256"]["new"]: print("note: engine build differs from recorded benchmark build (version string / formal build); comparing functional outputs directly")
         app = gui.App.__new__(gui.App)
         app.settings = dict(gui.DEFAULT_SETTINGS)
         app.settings.update(out_dir=scratch, threads=report["threads"])

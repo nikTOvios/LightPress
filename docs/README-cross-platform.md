@@ -1,6 +1,6 @@
 # LightPress macOS 与 Linux 适配说明
 
-本版本在 **LightPress 1.8.0** 基础上完成了跨平台移植，支持在 **macOS（Apple Silicon 与 Intel）** 和 **Linux（x86_64 等）** 上运行。
+本版本在 **LightPress 1.8.0-dev** 基础上完成了跨平台移植，支持在 **macOS（Apple Silicon 与 Intel）** 和 **Linux（x86_64 等）** 上运行。
 
 ## 一、跨平台能力一览
 
@@ -25,7 +25,7 @@
 
 ## 二、macOS 使用说明
 
-发行包：`LightPress-1.8.0-macos-arm64.app.zip`（Apple 芯片 M 系列）或 `LightPress-1.8.0-macos-x86_64.app.zip`（Intel Mac）。
+发行包：`LightPress-1.8.0-dev-macos-arm64.app.zip`（Apple 芯片 M 系列）或 `LightPress-1.8.0-dev-macos-x86_64.app.zip`（Intel Mac）。
 
 1. 双击 ZIP 解压得到 `LightPress.app`。
 2. 包内应用使用 ad-hoc 本地签名（未使用 Apple 付费开发者证书公证）。首次打开若提示「无法验证开发者」或「已损坏」，有两种方法打开：
@@ -39,11 +39,11 @@
 
 ## 三、Linux 使用说明
 
-发行包：`LightPress-1.8.0-linux-x86_64.tar.gz`。
+发行包：`LightPress-1.8.0-dev-linux-x86_64.tar.gz`。
 
 1. 解压：
    ```bash
-   tar -xzf LightPress-1.8.0-linux-x86_64.tar.gz
+   tar -xzf LightPress-1.8.0-dev-linux-x86_64.tar.gz
    cd LightPress
    ```
 2. 直接运行 `LightPress` 二进制，或执行 `./install.sh` 安装到 `~/.local/opt/LightPress` 并在应用菜单中创建「轻压 LightPress」桌面入口。

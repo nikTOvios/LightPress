@@ -30,7 +30,9 @@ extern "C" {
  * 返回压缩后字节数；失败或不适合压缩（压不小）时返回 0，调用方会直接存原始数据。 */
 size_t zfuse_bwt_encode(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
 
-/* Adaptive MTF/runs. New decoder also accepts legacy ZBW1. */
+/* ZBW5 stores seven extra rows for independent inverse BWT walks.
+   Blocks below 32 KiB use ZBW4. The decoder also accepts ZBW1..4. */
+size_t zfuse_bwt_encode5(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
 size_t zfuse_bwt_encode4(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
 size_t zfuse_bwt_encode3(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);
 size_t zfuse_bwt_encode2(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);

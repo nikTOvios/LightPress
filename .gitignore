@@ -15,7 +15,3 @@ dist/*.zip
 *.spec
 build/corpora/
 build/lab/
-build/
-dist/
-dist_posix/
-ci_out/

@@ -72,7 +72,7 @@ def summarize(rows, rounds):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("directory", type=Path, nargs="?", default=ROOT / "build/corpora")
-    p.add_argument("--base", type=Path, default=ROOT / "build/v17/zfuse-core.exe")
+    p.add_argument("--base", type=Path, default=ROOT / "build/v18/zfuse-core.exe")
     p.add_argument("--new", type=Path, default=ROOT / "build/zfuse-core.exe")
     p.add_argument("--suites", choices=SUITES, nargs="+", default=list(SUITES))
     p.add_argument("--levels", type=int, choices=(4, 5), nargs="+", default=[5])

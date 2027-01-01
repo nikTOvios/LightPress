@@ -83,13 +83,17 @@ static inline __attribute__((always_inline)) size_t cm(const uint8_t *src,uint8_
     uint32_t match=0,at=0;
     uint64_t hist2=0;
     unsigned word=0,prior=0,alpha=0;
-    const unsigned run_threshold=align?48u:enhanced?32u:12u;
+    /* CM 9/10/11 share one mixer update. The text predictor uses the
+       current word (or the last completed word between tokens). */
+    const int modern=enhanced==2;
+    const unsigned run_threshold=modern?64u:align?48u:enhanced?32u:12u;
     if(!dec && !align)for(unsigned j=0;j<16384;j++) {
         unsigned a=(unsigned)(src[(size_t)j*n/16384]|32);
         alpha+=(a>='a' && a<='z');
     }
-    int text=dec?(r->in[1]==2 || r->in[1]==7):alpha>9000;
-    if(!dec)r->out[1]=(uint8_t)(align?4:enhanced?6+text:1+text);
+    int text=dec?(r->in[1]==2 || r->in[1]==7 || r->in[1]==10):alpha>9000;
+    if(!dec)r->out[1]=(uint8_t)(modern?(align?11:9+text):align?4:enhanced?6+text:1+text);
+    const int prefix_model=modern && (text || n<(2u<<20));
     const uint8_t *buf=dec?out:src;
     for(uint32_t i=0;i<n;){
         if(r->bad) break;
@@ -120,7 +124,7 @@ static inline __attribute__((always_inline)) size_t cm(const uint8_t *src,uint8_
                 hs[2]=mix32((buf[i]+buf[i-8]*256u+buf[i+7]*65536u)*157u+3);
             }
             __builtin_prefetch(shorts+65792+((hh&65535)<<8)+(buf[i+8]>>1),1);
-            for(int j=0;j<4;j++){
+            for(int j=0;j<(modern && text?3:4);j++){
                 __builtin_prefetch(nodes+(hs[j]>>(32-ZH)),1);
                 __builtin_prefetch(nodes+((hs[j]+bump)>>(32-ZH)),1);
             }
@@ -137,10 +141,12 @@ static inline __attribute__((always_inline)) size_t cm(const uint8_t *src,uint8_
         /* The longer the confirmed match, the stronger the prior. */
         if(enhanced)
             strength=match==4?184:match==5?304:match==6?448:match<10?640:match<16?896:match<25?1152:1472;
+        if(modern && text)strength=strength*3/4;
         uint8_t *a=shorts,*b=a+256+((h&255)<<8),*c=a+65792+((h&65535)<<8);
         uint32_t h3=mix32((h&0xffffffu)*131u+1),h4=mix32(h*137u+2);
         uint32_t h6=mix32((h*149u+(uint32_t)(history>>32&65535))*157u+3);
-        uint32_t hs=text?mix32(word*137u+prior*317u+19):mix32((h&0xff00ffu)*173u+4);
+        uint32_t hs=text?mix32(modern?(word?word:prior)*137u+19:word*137u+prior*317u+19)
+                        :mix32((h&0xff00ffu)*173u+4);
         if(align){
             /* Per-position order-0 and order-1 distributions share a
                larger order-2 table. Keep the lane tables disjoint. */
@@ -168,6 +174,8 @@ static inline __attribute__((always_inline)) size_t cm(const uint8_t *src,uint8_
                 unsigned k=order*128+(t?64:0)+shift*8+((!sg?0:4)|((h&255)>>6));
                 if(align)k=order*128+(t?64:0)+shift*8+(i&7);
                 unsigned m=align?((i&7)*128+((h&255)>>2)*2+(t!=0)):(h&255)*4+((shift>=4)*2+(t!=0));
+                if(prefix_model)k=order*128+(t?64:0)+shift*8+((!sg?0:4)|(prefix&3));
+                if(modern)m=(h&255)*4+((h>>8)&3);
                 __m128i x=_mm_setr_epi16(stretch[sa],stretch[sb],stretch[sc],stretch[sd],
                                          stretch[se],stretch[sf],stretch[sg],ms);
                 int z=dot(x,_mm_adds_epi16(w[k],v[m]))>>13;
@@ -175,7 +183,7 @@ static inline __attribute__((always_inline)) size_t cm(const uint8_t *src,uint8_
                 unsigned bit=step(r,dec,(byte>>shift)&1,p);
                 int err=(int)(bit<<15)-(int)p;
                 w[k]=adjust(w[k],x,err);
-                v[m]=adjust(v[m],x,err>>1);
+                v[m]=adjust(v[m],x,modern?err:err>>1);
                 const uint8_t *nxt=bit?state1:state0;
                 a[prefix]=nxt[sa];b[prefix]=nxt[sb];c[prefix]=nxt[sc];
                 *pd=nxt[sd];*pe=nxt[se];*pf=nxt[sf];*pg=nxt[sg];
@@ -207,11 +215,13 @@ size_t zcm_encode(const uint8_t *src,size_t n,uint8_t *dst,size_t cap){
     return r.off;
 }
 
-static size_t encode_context(const uint8_t *src,size_t n,uint8_t *dst,size_t cap,int lanes){
+static size_t encode_context(const uint8_t *src,size_t n,uint8_t *dst,size_t cap,int lanes,int modern){
     if(!n || cap<6 || n>(1u<<24))return 0;
     dst[0]=4;dst[1]=1;
     Range r={0,~0u,0,2,cap,NULL,dst,0};
-    size_t ok=lanes?cm(src,NULL,n,&r,0,1,1):cm(src,NULL,n,&r,0,0,1);
+    size_t ok;
+    if(modern)ok=lanes?cm(src,NULL,n,&r,0,1,2):cm(src,NULL,n,&r,0,0,2);
+    else ok=lanes?cm(src,NULL,n,&r,0,1,1):cm(src,NULL,n,&r,0,0,1);
     if(!ok || r.cap-r.off<4)return 0;
     for(int i=0;i<4;i++){dst[r.off++]=(uint8_t)(r.lo>>24);r.lo<<=8;}
     return r.off;
@@ -240,9 +250,9 @@ static int literal_tile(const uint8_t *s){
     }
     return 1;
 }
-size_t zcm_enhanced(const uint8_t *src,size_t n,uint8_t *dst,size_t cap,int lanes){
+static size_t mixed_cm(const uint8_t *src,size_t n,uint8_t *dst,size_t cap,int lanes,int modern){
     if(!lanes || n<CM_TILE*2 || n>(1u<<24) || cap<256)
-        return encode_context(src,n,dst,cap,lanes);
+        return encode_context(src,n,dst,cap,lanes,modern);
     size_t tiles=n/CM_TILE,hdr=2+(tiles+7)/8,raw=0;
     memset(dst+2,0,hdr-2);
     for(size_t t=0;t<tiles;t++){
@@ -251,10 +261,10 @@ size_t zcm_enhanced(const uint8_t *src,size_t n,uint8_t *dst,size_t cap,int lane
             raw+=CM_TILE;
         }
     }
-    if(!raw)return encode_context(src,n,dst,cap,1);
+    if(!raw)return encode_context(src,n,dst,cap,1,modern);
     if(raw>=n || hdr+raw+6>cap)return 0;
     uint8_t *tmp=malloc(n-raw);
-    if(!tmp)return encode_context(src,n,dst,cap,1);
+    if(!tmp)return encode_context(src,n,dst,cap,1,modern);
     dst[0]=4;dst[1]=8;
     size_t lo=0,hi=hdr;
     for(size_t t=0;t<tiles;t++){
@@ -263,9 +273,15 @@ size_t zcm_enhanced(const uint8_t *src,size_t n,uint8_t *dst,size_t cap,int lane
         else{memcpy(tmp+lo,s,CM_TILE);lo+=CM_TILE;}
     }
     memcpy(tmp+lo,src+tiles*CM_TILE,n%CM_TILE);
-    size_t size=encode_context(tmp,n-raw,dst+hi,cap-hi,1);
+    size_t size=encode_context(tmp,n-raw,dst+hi,cap-hi,1,modern);
     free(tmp);
     return size?hi+size:0;
+}
+size_t zcm_enhanced(const uint8_t *src,size_t n,uint8_t *dst,size_t cap,int lanes){
+    return mixed_cm(src,n,dst,cap,lanes,0);
+}
+size_t zcm_adaptive(const uint8_t *src,size_t n,uint8_t *dst,size_t cap,int lanes){
+    return mixed_cm(src,n,dst,cap,lanes,1);
 }
 static int tile_decode(const uint8_t *src,size_t sn,uint8_t *out,size_t n){
     if(n<CM_TILE*2 || n>(1u<<24))return -1;
@@ -276,7 +292,7 @@ static int tile_decode(const uint8_t *src,size_t sn,uint8_t *out,size_t n){
     if(!raw || raw>=n || hdr+raw+6>sn)return -1;
     const uint8_t *inner=src+hdr+raw;
     /* Allow only the basic lane codec, never a nested tile map. */
-    if(inner[0]!=4 || inner[1]!=4)return -1;
+    if(inner[0]!=4 || (inner[1]!=4 && inner[1]!=11))return -1;
     uint8_t *tmp=malloc(n-raw);
     if(!tmp)return -1;
     if(zcm_decode(inner,sn-hdr-raw,tmp,n-raw)){free(tmp);return -1;}
@@ -404,11 +420,13 @@ static int spatial_decode(const uint8_t *src,size_t sn,uint8_t *dst,size_t dn){
 int zcm_decode(const uint8_t *src,size_t sn,uint8_t *dst,size_t dn){
     if(sn>=2 && src[0]==4 && src[1]==8)return tile_decode(src,sn,dst,dn);
     if(sn>=2 && src[0]==4 && (src[1]==3 || src[1]==5))return spatial_decode(src,sn,dst,dn);
-    if(!dn||sn<6||src[0]!=4||(src[1]<1 || src[1]>7)||dn>(1u<<24))return -1;
+    if(!dn||sn<6||src[0]!=4||(src[1]<1 || src[1]>11)||dn>(1u<<24))return -1;
     Range r={0,~0u,0,2,sn,src,NULL,0};
     for(int i=0;i<4;i++)r.code=(r.code<<8)|src[r.off++];
     size_t used;
-    if(src[1]==4)used=cm(NULL,dst,dn,&r,1,1,1);
+    if(src[1]==11)used=cm(NULL,dst,dn,&r,1,1,2);
+    else if(src[1]>=9)used=cm(NULL,dst,dn,&r,1,0,2);
+    else if(src[1]==4)used=cm(NULL,dst,dn,&r,1,1,1);
     else if(src[1]>=6)used=cm(NULL,dst,dn,&r,1,0,1);
     else used=cm(NULL,dst,dn,&r,1,0,0);
     return used==sn && r.code==r.lo?0:-1;
@@ -501,7 +519,8 @@ size_t zcm_record(const uint8_t *src,size_t n,uint8_t *dst,unsigned w,int enhanc
     }
     size_t cl=0;
     if(used && off<n)
-        cl=enhanced?zcm_enhanced(tmp,used,dst+off,n-off,0):zcm_encode(tmp,used,dst+off,n-off);
+        cl=enhanced?mixed_cm(tmp,used,dst+off,n-off,0,enhanced==2)
+                   :zcm_encode(tmp,used,dst+off,n-off);
     free(tmp);
     return cl?off+cl:0;
 }

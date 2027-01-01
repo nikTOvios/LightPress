@@ -35,7 +35,7 @@ def main():
     is_mac = (sys.platform == 'darwin')
     machine = platform.machine().lower()
     arch_tag = 'arm64' if machine in ('arm64', 'aarch64') else 'x86_64'
-    ver = '1.8.0'
+    ver = '1.9.0'
     core = os.path.join(ROOT, 'build', 'zfuse-core')
     pack = os.path.join(ROOT, 'build', 'zfuse-pack')
     if not os.path.isfile(core) or not os.path.isfile(pack):
@@ -73,8 +73,8 @@ def main():
         pl['CFBundleName'] = 'LightPress'
         pl['CFBundleDisplayName'] = 'LightPress'
         pl['CFBundleIdentifier'] = 'com.niktovios.lightpress'
-        pl['CFBundleShortVersionString'] = '1.8.0'
-        pl['CFBundleVersion'] = '1.8.0'
+        pl['CFBundleShortVersionString'] = ver
+        pl['CFBundleVersion'] = ver
         pl['NSHighResolutionCapable'] = True
         pl['CFBundleDocumentTypes'] = [{
             'CFBundleTypeName': 'LightPress Archive',

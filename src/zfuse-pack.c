@@ -42,7 +42,7 @@
 
 #define OUTBUF    (64u<<20)      /* 64MB 输出缓冲 */
 #define MAGIC     "PACK1"
-#define ZFUSE_VERSION "1.8.0"
+#define ZFUSE_VERSION "1.9.0"
 #define PMAX      (MAX_PATH*2)
 
 static int g_pen = 0;            /* 压缩侧：是否加密 */

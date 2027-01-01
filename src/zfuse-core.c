@@ -49,13 +49,14 @@
 #include "zfuse-gpu.h"
 #include "zfuse-cm.h"
 
-#define ZFUSE_VERSION "1.8.0"
+#define ZFUSE_VERSION "1.9.0"
 /* These options never change the legacy encoder unless explicitly enabled. */
 enum { LEGACY=0, GPU_AUTO=1, GPU_STRICT=2, CPU_PIPELINE=3 };
 static int g_accel=LEGACY, g_adapter=-1;
-/* --v16 writes only payloads accepted by the previous enhanced decoder. */
-static int g_v16=0;
+/* Restrict enhanced writers to payloads understood by older releases. */
+static int g_v16=0,g_v18=0;
 #define EXTENDED (g_accel!=LEGACY && !g_v16 && g_level>=4)
+#define MODERN (EXTENDED && !g_v18)
 static ZGpu *g_device=NULL;
 static ZGpuStats g_stats;
 static volatile LONG g_predicted=0,g_fallback=0,g_raw_fast=0;
@@ -2131,7 +2132,7 @@ static DWORD WINAPI reader(LPVOID p){
 
 static uint32_t crc_stream(uint32_t crc,const uint8_t *p,size_t n);
 static int new_codec(const uint8_t *src,size_t sn,int bwt){
-    return bwt ? sn>=4 && (!memcmp(src,"ZBW3",4) || !memcmp(src,"ZBW4",4)) :
+    return bwt ? sn>=4 && (!memcmp(src,"ZBW3",4) || !memcmp(src,"ZBW4",4) || !memcmp(src,"ZBW5",4)) :
                  sn && src[0]>=4 && src[0]<=6;
 }
 
@@ -2221,7 +2222,8 @@ static DWORD WINAPI worker(LPVOID p){
                     LeaveCriticalSection(&g_cs);
                 }
                 if(!g_abort)
-                    cl=EXTENDED ? zfuse_bwt_encode4(b->raw,rl,b->cmp,rl)
+                    cl=MODERN ? zfuse_bwt_encode5(b->raw,rl,b->cmp,rl)
+                                : EXTENDED ? zfuse_bwt_encode4(b->raw,rl,b->cmp,rl)
                                 : zfuse_bwt_encode3(b->raw,rl,b->cmp,rl);
                 if(permit){
                     EnterCriticalSection(&g_cs); g_bwt_inuse--;
@@ -2230,9 +2232,10 @@ static DWORD WINAPI worker(LPVOID p){
                 if(cl) accelerated_bwt=1;
             }
             if(!cl && g_level>=4 && profile[5] && !filt && profile[3]<rl/100)
-                cl=zcm_record(b->raw,rl,b->cmp,profile[5],EXTENDED);
+                cl=zcm_record(b->raw,rl,b->cmp,profile[5],MODERN?2:EXTENDED);
             if(!cl && EXTENDED && (g_level>=5 || short_frame) && profile[0]<rl/2 && !filt && profile[3]>=rl/100){
-                cl=zcm_enhanced(b->raw,rl,b->cmp,rl,1);
+                cl=MODERN ? zcm_adaptive(b->raw,rl,b->cmp,rl,1)
+                          : zcm_enhanced(b->raw,rl,b->cmp,rl,1);
             }
             if(!cl && (g_level==3 || (profile[0]<rl/2 && !filt))){
                 if(!prepare_links(m,b->raw,rl,&raw_fast)){pack_fail();free(oc);free(bwtbuf);return 0;}
@@ -2240,7 +2243,8 @@ static DWORD WINAPI worker(LPVOID p){
                 else cl=oc?encode_block_opt(m,oc,b->raw,rl,b->cmp,rl):encode_block_rc(m,b->raw,rl,b->cmp,rl);
             }
             if(!cl && g_level>=4 && !raw_fast)
-                cl=EXTENDED ? zcm_enhanced(b->raw,rl,b->cmp,rl,0)
+                cl=MODERN ? zcm_adaptive(b->raw,rl,b->cmp,rl,0)
+                              : EXTENDED ? zcm_enhanced(b->raw,rl,b->cmp,rl,0)
                             : zcm_encode(b->raw,rl,b->cmp,rl);
             if(g_bwtlog)fprintf(stderr,"ROUTE block=%ld size=%zu elapsed=%.4f mode=%d coded=%zu\n",idx,rl,qnow()-tbeg,accelerated_bwt?10:cl?b->cmp[0]:0,cl);
             if(g_bwtlog)fprintf(stderr,"PROFILE %ld %u %u %u %u %u %u %d\n",idx,profile[0],profile[1],profile[2],profile[3],profile[4],profile[5],accelerated_bwt);
@@ -3741,6 +3745,7 @@ static void usage_core(void){
         "options: -e, --encrypt   type a password (ZPK3); ZFUSE_PASS env also enables it\n"
         "         -y, --force     overwrite an existing file / merge into a non-empty folder\n"
         "         -t, --threads N worker threads (same as the positional thread count)\n"
+        "         --v18           write v1.8-compatible enhanced payloads\n"
         "         --v16           write v1.6-compatible enhanced payloads\n"
         "         --no-bwt        experimental: disable the BWT block mode\n"
         "         --json          machine-readable progress/finish JSON lines on stdout\n"
@@ -3859,7 +3864,8 @@ int main(int lp_argc, char **lp_argv){
                 }
                 continue;
             }
-            if(!wcscmp(t,L"--v16")){ g_v16=1; continue; }
+            if(!wcscmp(t,L"--v18")){ if(g_v16){usage_core();return 1;} g_v18=1; continue; }
+            if(!wcscmp(t,L"--v16")){ if(g_v18){usage_core();return 1;} g_v16=1; continue; }
             if(!wcscmp(t,L"--no-bwt")){ g_no_bwt=1; continue; }
             if(!wcscmp(t,L"--json")){ g_json=1; continue; }
             if(!wcscmp(t,L"--threads") || !wcscmp(t,L"-t")){

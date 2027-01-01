@@ -953,7 +953,7 @@ HERE = base_dir()
 CORE_NAME = 'zfuse-core.exe' if sys.platform == 'win32' else 'zfuse-core'
 PACK_NAME = 'zfuse-pack.exe' if sys.platform == 'win32' else 'zfuse-pack'
 CW = 0x08000000 if sys.platform == 'win32' else 0
-APP_VERSION = '1.8.0'
+APP_VERSION = '1.9.0'
 
 
 def asset_path(name):
@@ -1280,11 +1280,11 @@ I18N = {
     'c_engine': {'zh': '引擎模式', 'en': 'Engine mode'},
     'c_engine_core': {'zh': '压缩', 'en': 'Compress'},
     'c_engine_pack': {'zh': '仅打包', 'en': 'Pack only'},
-    'c_zpg_v16': {'zh': '让 1.6 版也能解压 ZPG', 'en': 'Keep ZPG readable by LightPress 1.6'},
+    'c_zpg_v16': {'zh': '兼容 1.6 至 1.8 版 ZPG', 'en': 'Keep ZPG readable by versions 1.6 to 1.8'},
     'c_zpg_v16_sub': {'zh': '仅影响新建的 L4 和 L5 归档。开启后文件可能更大。',
                       'en': 'Applies to new L4 and L5 archives. Files may be larger.'},
-    'zpg_current': {'zh': 'ZPG · 需用 1.7 或更新版解压', 'en': 'ZPG · Requires LightPress 1.7+'},
-    'zpg_compatible': {'zh': 'ZPG · 兼容 1.6 版', 'en': 'ZPG · Compatible with 1.6'},
+    'zpg_current': {'zh': 'ZPG · 需用 1.9 或更新版解压', 'en': 'ZPG · Requires LightPress 1.9+'},
+    'zpg_compatible': {'zh': 'ZPG · 兼容 1.6 至 1.8 版', 'en': 'ZPG · Compatible with 1.6 to 1.8'},
     'c_confirm_overwrite': {'zh': '覆盖已有归档前先确认', 'en': 'Ask before overwriting an archive'},
 
     'e_title': {'zh': '解压设置', 'en': 'Extraction settings'},

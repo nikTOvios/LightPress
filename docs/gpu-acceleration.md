@@ -35,7 +35,7 @@ GPU 模式通过 DirectCompute 分担块分析、数值差分和匹配索引生�
 - 计算着色器内嵌在 `src/zfuse-gpu.hlsl.inc`（源码接口文件名保持兼容）。每个输入块在 GPU 上用 4 字节键建立桶并行查找前驱，严格早于当前位置；过密桶有步数上限并回退 CPU 补链，动态规划与贪心路径都会对照源字节核对匹配。
 - 对规则整数序列先评估二阶差分并计算整块残差，只回传非零残差的位置和值；不合适时回退通用匹配。
 - 明文增强流外层标识为 `ZPG1`（每帧带 CRC32C 与帧序号）；加密外层使用 `ZPK3` 认证加密，内部增强流标识仍为 `ZPG1`。新解码器同时读取 `ZPK2`、`ZPK3` 和 `ZPG1`。**旧版解码器不支持增强块格式，跨版本分发请使用兼容模式 `.zp`。**
-- GPU 匹配链存在主机回传开销，小输入或高带宽瓶颈场景下 CPU 可能更快（Silesia 实测 CPU 在 L3/L4/L5 均略快于 GPU，详见 `reports/archive/1.6/Silesia.md`）。
+- GPU 匹配链存在主机回传开销，小输入或高带宽瓶颈场景下 CPU 可能更快（Silesia 实测 CPU 在 L3/L4/L5 均略快于 GPU，详见 `reports/Silesia.md`）。
 
 ## 构建与测试
 
@@ -47,4 +47,4 @@ python .\tests\regress_gpu.py --old "<基线对照引擎路径>"
 python .\tests\test_gui_gpu.py
 ~~~
 
-需要对比基线引擎与当前引擎时，请显式传入 `--base` 或 `--old` 参数（基线引擎哈希见 `reports/archive/1.6/Silesia.json` 的 `program_sha256.desktop`），测试不会改动 `build/` 中的引擎二进制。
+需要对比基线引擎与当前引擎时，请显式传入 `--base` 或 `--old` 参数（基线引擎哈希见 `reports/Silesia.json` 的 `program_sha256.desktop`），测试不会改动 `build/` 中的引擎二进制。

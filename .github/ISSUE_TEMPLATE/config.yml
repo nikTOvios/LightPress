@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 社区讨论 / General questions & ideas
+    url: https://github.com/nikTOvios/LightPress/discussions
+    about: 欢迎到讨论区提问、交流使用心得或讨论想法
+  - name: 安全漏洞私下报告 / Report security vulnerability
+    url: https://github.com/nikTOvios/LightPress/security/advisories/new
+    about: 请勿在公开 Issue 中报告安全漏洞

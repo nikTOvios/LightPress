@@ -6,6 +6,7 @@
     <a href="https://github.com/nikTOvios/LightPress/releases/latest"><img src="https://img.shields.io/github/v/release/nikTOvios/LightPress?color=2f7cf6&label=release" alt="Release"></a>
     <a href="https://github.com/nikTOvios/LightPress/releases"><img src="https://img.shields.io/github/downloads/nikTOvios/LightPress/total?color=brightgreen" alt="Downloads"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Platform">
+    <a href="https://github.com/nikTOvios/LightPress/actions/workflows/ci.yml"><img src="https://github.com/nikTOvios/LightPress/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License"></a>
   </p>
   <p><b>简体中文</b> | <a href="README.en.md">English</a></p>
@@ -90,6 +91,23 @@ Mac / Linux 版本默认使用 CPU 增强模式（DirectCompute 为 Windows 专�
 - **解压**：1.9.1 / 1.9.0 直接解压 1.6 / 1.7 / 1.8 产生的全部 ZPG / ZP / PAK 归档，无需勾选兼容开关。
 - **压缩发给旧版**：默认 L4/L5 增强归档含 ZBW5 或新版上下文模型，需 1.9 及以上版本解压；给 1.8 用户在命令行加 `--v18`，给 1.6～1.8 用户加 `--v16`（或打开 GUI「兼容 1.6 至 1.8 版 ZPG」开关）。`--v16` 与 `--v18` 互斥。
 - **加密与格式**：原生加密为 PBKDF2-HMAC-SHA256（600,000 轮）+ AES-256-CTR + HMAC-SHA256；口令走环境变量或管道，不进命令行。ZIP 支持密码处理，7z 暂不支持加密压缩。
+
+## 参与贡献（欢迎提交 PR）
+
+欢迎提 Issue 反馈 Bug、提出建议，也**欢迎任何人直接提交 Pull Request**（不需要预先获得邀请或写权限）：
+
+1. **Fork** 本仓库到你自己的 GitHub 账号下，并克隆你 Fork 的仓库到本地；
+2. 从 `main` 拉一个分支：Bug 修复用 `fix/xxx`，新功能用 `feature/xxx`，文档用 `docs/xxx`；
+3. 修改并本地验证后，把分支 push 到你自己的 Fork；
+4. 回到本仓库 [Pull Requests](https://github.com/nikTOvios/LightPress/pulls) 页面点击 **New pull request** → 点 **compare across forks** → 选择你的分支，按 PR 模板填写提交即可。
+
+- 首次给本仓库提 PR 时，GitHub 会提示需要维护者手动点一次 **Approve and run** 才会运行自动 CI（GitHub 防滥用默认机制，不影响 PR 提交和查看改动）。
+- 详细规范与兼容性要求见 [CONTRIBUTING.md](CONTRIBUTING.md)，社区行为准则见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)；安全漏洞请按 [SECURITY.md](SECURITY.md) 通过 GitHub Security Advisories 私下报告。
+- 想交流想法或提问？欢迎到 [Discussions 讨论区](https://github.com/nikTOvios/LightPress/discussions) 发帖。
+
+**测试命令**
+- Windows：`python tests\regress.py`
+- macOS / Linux：`python3 scripts/build_posix.py && python3 tests/regress.py`
 
 ## 从源码构建
 

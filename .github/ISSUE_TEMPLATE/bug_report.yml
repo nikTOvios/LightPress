@@ -1,0 +1,50 @@
+name: Bug 反馈 / Bug Report
+description: 报告一个可复现的问题（提交前请确认使用的是最新版本）
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "感谢反馈！请不要在公开 Issue 中粘贴密码或隐私文件内容。安全漏洞请走 [Security Advisories](https://github.com/nikTOvios/LightPress/security/advisories/new) 私下报告。"
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / Operating System
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (x86_64)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 软件版本 / Version
+      placeholder: 例如 v1.9.1（界面「关于」页或设置页左下角可见）
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题现象 / What happened
+      description: 详细描述你看到了什么，期望的正常行为是什么
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 越具体越好（例如拖入了什么类型的文件、点了哪个按钮、选择的格式与后端）
+      placeholder: |
+        1. 打开软件...
+        2. 拖入 ... 文件到解压页
+        3. 点击「解压」...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错信息或截图（可选）/ Logs or screenshots
+      render: text

@@ -5,6 +5,7 @@
   <p>
     <a href="https://github.com/nikTOvios/LightPress/releases/latest"><img src="https://img.shields.io/github/v/release/nikTOvios/LightPress?color=2f7cf6&label=release" alt="Release"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Platform">
+    <a href="https://github.com/nikTOvios/LightPress/actions/workflows/ci.yml"><img src="https://github.com/nikTOvios/LightPress/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License"></a>
   </p>
   <p><a href="README.md">简体中文</a> | <b>English</b></p>
@@ -51,6 +52,23 @@ See **[Latest Release](https://github.com/nikTOvios/LightPress/releases/latest)*
 - **macOS Apple Silicon** (1.9.1 build, same compression engine): [`LightPress-1.9.1-macos-arm64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-macos-arm64.app.zip) — first launch: right-click `LightPress.app` → Open.
 - **macOS Intel** (1.9.1 build): [`LightPress-1.9.1-macos-x86_64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-macos-x86_64.app.zip) — same right-click Open step.
 - **Linux x86_64** (1.9.1 build): [`LightPress-1.9.1-linux-x86_64.tar.gz`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-linux-x86_64.tar.gz) — extract and run `bash install.sh`.
+
+## Contributing (Pull Requests Welcome!)
+
+Issues and Pull Requests from **anyone** are very welcome — no invitation or write access required:
+
+1. **Fork** this repository to your own GitHub account and clone your fork locally.
+2. Create a branch off `main`: `fix/...` for bug fixes, `feature/...` for new features, `docs/...` for documentation.
+3. Make your changes, run the tests locally, commit and push to **your fork**.
+4. Go to [Pull Requests](https://github.com/nikTOvios/LightPress/pulls) → **New pull request** → **compare across forks**, pick your branch and submit.
+
+- If you are a first-time contributor, GitHub requires the maintainer to click **Approve and run** once before CI runs on your PR (standard anti-abuse protection; it does not block opening a PR).
+- Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately via [Security Advisories](SECURITY.md).
+- Questions or ideas? Join the conversation in [GitHub Discussions](https://github.com/nikTOvios/LightPress/discussions).
+
+**Running tests**
+- Windows: `python tests\regress.py`
+- macOS / Linux: `python3 scripts/build_posix.py && python3 tests/regress.py`
 
 ## Build from source
 

@@ -10,13 +10,20 @@
   </p>
   <p><b>简体中文</b> | <a href="README.en.md">English</a></p>
   <p>
-    <a href="https://github.com/nikTOvios/LightPress/releases/latest"><b>下载 1.9.0 全平台安装包</b></a> ·
+    <a href="https://github.com/nikTOvios/LightPress/releases/latest"><b>下载最新安装包（Windows 1.9.1）</b></a> ·
     <a href="reports/Corpora-1.9.md"><b>1.9 完整基准报告</b></a> ·
     <a href="docs/LightPress-1.9-Benchmark.pdf"><b>PDF 性能报告</b></a>
   </p>
 </div>
 
 ---
+
+## 1.9.1 最新修复（2027-01-02）
+
+- **修复拖入文件崩溃**：改用纯 C 原生拖放钩子接收文件列表，杜绝 Python 3.14 下原生消息回调引发的 GIL 崩溃退出。
+- **修复进度条不动**：进度环、百分比与进度条实时刷新，并在 GPU 集中写出、解压前置读取等阶段平滑推进。
+- **修复弹窗乱码与文件夹解压散开**：确认/覆盖弹窗长路径自动折行不重叠；多顶层条目压缩包解压自动套顶层文件夹。
+- **更好用的压缩设置**：新增「输出位置」选择（可自定义保存目录）；默认不再自动弹出资源管理器窗口；解压页列表增加磁盘缓存（重复打开秒显）；广告关闭一次后不再弹出。原生压缩引擎与 1.9.0 完全一致（压缩比与归档格式不变）。
 
 ## 1.9.0 更新亮点
 
@@ -63,24 +70,24 @@
 
 完整逐轮数据、交叉解压与 GPU 校验记录见 [`reports/Corpora-1.9.md`](reports/Corpora-1.9.md) 与 [`docs/LightPress-1.9-Benchmark.pdf`](docs/LightPress-1.9-Benchmark.pdf)。客观说明：当前压缩比距 10:1 仍有距离，报告中也如实列出了差距。
 
-## 下载与安装（v1.9.0）
+## 下载与安装（v1.9.1）
 
-前往 **[Releases 最新发布](https://github.com/nikTOvios/LightPress/releases/latest)**：
+前往 **[Releases 最新发布](https://github.com/nikTOvios/LightPress/releases/latest)**（Windows 1.9.1 包在 Latest，Mac / Linux 可点下表直链下载）：
 
 | 文件 | 适用平台与说明 |
 |---|---|
-| `LightPress-1.9.0-OneDir-Windows-x64.zip` | **Windows 64 位 OneDir 文件夹版（推荐）**：PyInstaller OneDir 打包、带完整版本信息、关闭 UPX。解压后双击 `LightPress/LightPress.exe` 即可运行（请勿单独拷走 exe，需连同 `_internal` 文件夹一起） |
-| `LightPress-1.9.0-OneDir-Windows-x64.zip.sha256` | Windows OneDir 压缩包 SHA-256 校验值 |
-| `LightPress-1.9.0-macos-arm64.app.zip` | **macOS Apple 芯片**（M1/M2/M3/M4 等）：解压后首次请右键 `LightPress.app` →「打开」 |
-| `LightPress-1.9.0-macos-x86_64.app.zip` | **macOS Intel 处理器**版：首次同样右键「打开」 |
-| `LightPress-1.9.0-linux-x86_64.tar.gz` | **Linux x86_64**（Ubuntu 22.04+/Debian 12+）：解压后运行 `bash install.sh`（免 root 安装） |
-| `SHA256SUMS-1.9.0.txt` | 全部发布包的 SHA-256 清单 |
+| [`LightPress-1.9.1-OneDir-Windows-x64.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-OneDir-Windows-x64.zip) | **Windows 64 位 OneDir 文件夹版 1.9.1（推荐）**：含全部 1.9.1 界面与拖放修复，版本信息 1.9.1.0、关闭 UPX。解压后双击 `LightPress/LightPress.exe`（请连同 `_internal` 文件夹一起使用，不要单独拷走 exe） |
+| [`LightPress-1.9.1-OneDir-Windows-x64.zip.sha256`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-OneDir-Windows-x64.zip.sha256) | Windows 1.9.1 OneDir 压缩包 SHA-256 校验值 |
+| [`SHA256SUMS-1.9.1.txt`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/SHA256SUMS-1.9.1.txt) | 1.9.1 发布包 SHA-256 清单 |
+| [`LightPress-1.9.0-macos-arm64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.0/LightPress-1.9.0-macos-arm64.app.zip) | **macOS Apple 芯片**（M1/M2/M3/M4 等，沿用 1.9.0 安装包，原生引擎与 1.9.1 一致）：解压后首次请右键 `LightPress.app` →「打开」 |
+| [`LightPress-1.9.0-macos-x86_64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.0/LightPress-1.9.0-macos-x86_64.app.zip) | **macOS Intel 处理器**版（1.9.0 安装包）：首次同样右键「打开」 |
+| [`LightPress-1.9.0-linux-x86_64.tar.gz`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.0/LightPress-1.9.0-linux-x86_64.tar.gz) | **Linux x86_64**（Ubuntu 22.04+/Debian 12+，1.9.0 安装包）：解压后运行 `bash install.sh`（免 root 安装） |
 
 Mac / Linux 版本默认使用 CPU 增强模式（DirectCompute 为 Windows 专有技术），原生支持 ZIP / 7z（需系统 `libarchive`，macOS 一般已自带，Ubuntu/Debian 可执行 `sudo apt-get install libarchive13`）。
 
 ## 版本兼容与加密注意
 
-- **解压**：1.9.0 直接解压 1.6 / 1.7 / 1.8 产生的全部 ZPG / ZP / PAK 归档，无需勾选兼容开关。
+- **解压**：1.9.1 / 1.9.0 直接解压 1.6 / 1.7 / 1.8 产生的全部 ZPG / ZP / PAK 归档，无需勾选兼容开关。
 - **压缩发给旧版**：默认 L4/L5 增强归档含 ZBW5 或新版上下文模型，需 1.9 及以上版本解压；给 1.8 用户在命令行加 `--v18`，给 1.6～1.8 用户加 `--v16`（或打开 GUI「兼容 1.6 至 1.8 版 ZPG」开关）。`--v16` 与 `--v18` 互斥。
 - **加密与格式**：原生加密为 PBKDF2-HMAC-SHA256（600,000 轮）+ AES-256-CTR + HMAC-SHA256；口令走环境变量或管道，不进命令行。ZIP 支持密码处理，7z 暂不支持加密压缩。
 

@@ -82,6 +82,13 @@ $pyi = @(
     '--specpath', $oneSpecDir,
     (Join-Path $root 'gui/lightpress_gui.py')
 )
+$dropHookDll = Join-Path $root 'build/lp_drop_hook.dll'
+if (-not (Test-Path $dropHookDll)) {
+    & gcc -O2 -shared '-Wl,--subsystem,windows' '-Wl,--build-id=none' -s -o $dropHookDll (Join-Path $root 'shell_ext/lp_drop_hook.c') -lshell32 -luser32 -lkernel32
+    if ($LASTEXITCODE -ne 0) { throw 'lp_drop_hook.dll 编译失败' }
+}
+$pyi += @('--add-data', "$dropHookDll;.")
+
 $shellPayload = Join-Path $root 'shell_ext/payload'
 if ((Test-Path (Join-Path $shellPayload 'lp_shell_ext.dll')) -and (Test-Path (Join-Path $shellPayload 'AppxManifest.xml'))) {
     $pyi += @('--add-data', "$shellPayload;shell_ext_payload")

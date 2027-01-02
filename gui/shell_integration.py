@@ -222,7 +222,7 @@ def _packaged_com_registered():
 
 def is_enabled():
     """Fast local check for whether context menu is currently active."""
-    if sys.platform != 'win32':
+    if sys.platform != 'win32' or os.environ.get('LIGHTPRESS_NO_SHELL_SYNC') == '1':
         return False
     import winreg
     if _reg_read('ShellMenuEnabled') != '1':
@@ -361,8 +361,8 @@ def set_context_menu_enabled(on, exe_path=None, force_mode=None):
     Returns (ok, mode, detail): mode is 'msix', 'classic' or 'off'.
     `exe_path` overrides ExePath for COM mode (must be a real executable path).
     """
-    if sys.platform != 'win32':
-        return False, 'off', 'Windows only'
+    if sys.platform != 'win32' or os.environ.get('LIGHTPRESS_NO_SHELL_SYNC') == '1':
+        return False, 'off', 'disabled by environment'
     import winreg
 
     _clean_legacy_verbs()

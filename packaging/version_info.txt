@@ -2,8 +2,8 @@
 # Windows VERSIONINFO resource for LightPress.exe (used by PyInstaller --version-file)
 VSVersionInfo(
     ffi=FixedFileInfo(
-        filevers=(1, 9, 0, 0),
-        prodvers=(1, 9, 0, 0),
+        filevers=(1, 9, 1, 0),
+        prodvers=(1, 9, 1, 0),
         mask=0x3F,
         flags=0x0,
         OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
                 [
                     StringStruct('CompanyName', 'LightPress'),
                     StringStruct('FileDescription', 'LightPress 轻压 - 无损压缩工具'),
-                    StringStruct('FileVersion', '1.9.0'),
+                    StringStruct('FileVersion', '1.9.1'),
                     StringStruct('InternalName', 'LightPress'),
                     StringStruct('LegalCopyright', 'Copyright (C) LightPress contributors'),
                     StringStruct('OriginalFilename', 'LightPress.exe'),
                     StringStruct('ProductName', 'LightPress'),
-                    StringStruct('ProductVersion', '1.9.0'),
+                    StringStruct('ProductVersion', '1.9.1'),
                     StringStruct('Comments', 'https://github.com/nikTOvios/LightPress'),
                 ],
             ),

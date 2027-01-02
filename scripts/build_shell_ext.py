@@ -108,6 +108,21 @@ def main():
 
     print('Built %s (%d bytes)' % (OUT_DLL, os.path.getsize(OUT_DLL)))
     print('Imported DLLs:', sorted(set(imp_dlls)))
+
+    # Also build the native C drag-and-drop hook DLL (into build/ for OneDir packaging).
+    gcc = _find_tool('gcc.exe')
+    drop_src = os.path.join(ROOT, 'shell_ext', 'lp_drop_hook.c')
+    drop_out = os.path.join(ROOT, 'build', 'lp_drop_hook.dll')
+    os.makedirs(os.path.dirname(drop_out), exist_ok=True)
+    subprocess.run([
+        gcc, '-O2', '-shared', '-Wl,--subsystem,windows', '-Wl,--build-id=none', '-s',
+        '-o', drop_out, drop_src, '-lshell32', '-luser32', '-lkernel32',
+    ], check=True)
+    p2 = subprocess.run([objdump, '-p', drop_out], capture_output=True, text=True, errors='replace', check=True)
+    drop_imps = [ln.split(':', 1)[1].strip().lower() for ln in p2.stdout.splitlines() if ln.strip().startswith('DLL Name:')]
+    allowed_sys = ('kernel32', 'user32', 'gdi32', 'advapi32', 'shell32', 'ole32', 'shlwapi', 'ntdll', 'msvcrt', 'ucrtbase')
+    assert all(d.startswith(allowed_sys) for d in drop_imps), 'Drop DLL non-system imports: %s' % drop_imps
+    print('Built %s (%d bytes), imports=%s' % (drop_out, os.path.getsize(drop_out), sorted(set(drop_imps))))
     return 0
 
 

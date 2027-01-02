@@ -12,6 +12,13 @@
 
 ---
 
+## What's fixed in 1.9.1 (2027-01-02)
+
+- **Drag-and-drop crash fixed**: Files dropped into the window no longer crash the app on Python 3.14. Drops are now handled by a small native C hook DLL with zero Python callbacks inside the native window procedure.
+- **Progress bar / percentage frozen fixed**: The progress ring, percentage text, and bar now update in real time (plus smooth crawl progress during engine phases that do not emit progress events, such as GPU block output).
+- **Confirm dialog overlap & folder extraction layout**: Long paths wrap cleanly without overlapping in overwrite/confirm popups; archives containing multiple top-level entries now extract inside a folder named after the archive instead of scattering files.
+- **Better compress settings UX**: New "Output location" picker on the compress page; no automatic Explorer window pops up after a task finishes; archive listing cache makes re-opening listed archives instant; ads stay dismissed permanently once closed. Compression engines are unchanged from 1.9.0 (identical compression ratios and archive format).
+
 ## Highlights in 1.9.0
 
 - **Core engine upgrades**: SA-IS bucket shortcut for deep suffix-sort recursion; new **ZBW5** inverse BWT storing 7 extra row indices per block to interleave 8 table lookups during decode (ZBW1–ZBW4 remain readable); context-mixing predictors specialized for text, general binary, and aligned records.
@@ -36,14 +43,14 @@
 
 See [`reports/Corpora-1.9.md`](reports/Corpora-1.9.md) (Chinese) and [`docs/LightPress-1.9-Benchmark.pdf`](docs/LightPress-1.9-Benchmark.pdf) for full methodology, five-corpus results, and cross-version checks.
 
-## Downloads (v1.9.0)
+## Downloads (v1.9.1)
 
 See **[Latest Release](https://github.com/nikTOvios/LightPress/releases/latest)**:
 
-- **Windows x64 (OneDir folder build, version metadata embedded, UPX disabled)**: `LightPress-1.9.0-OneDir-Windows-x64.zip` — extract and run `LightPress/LightPress.exe` (keep `_internal` alongside the exe).
-- **macOS Apple Silicon**: `LightPress-1.9.0-macos-arm64.app.zip` — first launch: right-click `LightPress.app` → Open.
-- **macOS Intel**: `LightPress-1.9.0-macos-x86_64.app.zip` — same right-click Open step.
-- **Linux x86_64**: `LightPress-1.9.0-linux-x86_64.tar.gz` — extract and run `bash install.sh`.
+- **Windows x64 (1.9.1 OneDir, version 1.9.1.0, UPX disabled)**: [`LightPress-1.9.1-OneDir-Windows-x64.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-OneDir-Windows-x64.zip) ([SHA-256](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-OneDir-Windows-x64.zip.sha256)) — extract and run `LightPress/LightPress.exe` (keep `_internal` alongside the exe).
+- **macOS Apple Silicon** (1.9.0 package, same compression engine): [`LightPress-1.9.0-macos-arm64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.0/LightPress-1.9.0-macos-arm64.app.zip) — first launch: right-click `LightPress.app` → Open.
+- **macOS Intel** (1.9.0 package): [`LightPress-1.9.0-macos-x86_64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.0/LightPress-1.9.0-macos-x86_64.app.zip) — same right-click Open step.
+- **Linux x86_64** (1.9.0 package): [`LightPress-1.9.0-linux-x86_64.tar.gz`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.0/LightPress-1.9.0-linux-x86_64.tar.gz) — extract and run `bash install.sh`.
 
 ## Build from source
 

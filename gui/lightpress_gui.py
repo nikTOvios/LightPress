@@ -953,7 +953,7 @@ HERE = base_dir()
 CORE_NAME = 'zfuse-core.exe' if sys.platform == 'win32' else 'zfuse-core'
 PACK_NAME = 'zfuse-pack.exe' if sys.platform == 'win32' else 'zfuse-pack'
 CW = 0x08000000 if sys.platform == 'win32' else 0
-APP_VERSION = '1.9.0'
+APP_VERSION = '1.9.1'
 
 
 def asset_path(name):
@@ -1259,6 +1259,10 @@ I18N = {
     'g_ctx_sub': {'zh': '在文件右键菜单中显示压缩与解压', 'en': 'Show Compress / Extract in the file context menu'},
     'g_open_after': {'zh': '完成后打开文件夹', 'en': 'Open folder when done'},
     'g_open_after_sub': {'zh': '压缩或解压完成后自动打开保存文件夹', 'en': 'Open the output folder after a task finishes'},
+    'co_out_label': {'zh': '输出位置', 'en': 'Output location'},
+    'co_out_default': {'zh': '与源文件相同', 'en': 'Same folder as source'},
+    'co_out_browse': {'zh': '修改…', 'en': 'Change…'},
+    'co_out_reset': {'zh': '恢复默认', 'en': 'Reset'},
     'g_def_fmt': {'zh': '默认压缩格式', 'en': 'Default format'},
     'g_def_level': {'zh': '默认压缩等级', 'en': 'Default level'},
     'g_def_dir': {'zh': '默认保存位置', 'en': 'Default save location'},
@@ -1389,9 +1393,15 @@ def tr(key, **kw):
 DEFAULT_SETTINGS = {
     'language': 'zh', 'level': '5', 'backend': 'gpu', 'threads': 0, 'engine': 'core',
     'confirm_overwrite': True, 'confirm_merge': True, 'recent': [], 'zpg_v16': False,
-    'fmt': 'zpg', 'theme': 'light', 'open_after': True, 'autostart': False,
-    'context_menu': False, 'out_dir': '', 'extract_dir': '', 'open_after_extract': True,
+    'fmt': 'zpg', 'theme': 'light', 'open_after': False, 'autostart': False,
+    'context_menu': False, 'out_dir': '', 'extract_dir': '', 'open_after_extract': False,
     'keep_structure': True, 'conflict': 'overwrite',
+    # 广告：用户关闭过一次后永久不再弹（跨启动持久化）
+    'ad_disabled': False, '_ad_recent_imgs': [],
+    # 19.x 配置迁移标记：老配置里 open_after/open_after_extract 若为 True（旧默认），
+    # 首次加载新版本时一次性改为 False（完成弹窗内保留“打开文件夹”按钮），避免任务完成后
+    # 自动弹出资源管理器窗口让用户困惑；用户仍可在设置页重新打开该开关。
+    '_cfg19_open_after': True,
 }
 
 
@@ -1472,11 +1482,23 @@ def load_settings():
             if raw.get('conflict') in ('overwrite', 'skip', 'rename'):
                 s['conflict'] = raw['conflict']
             for k in ('zpg_v16', 'confirm_overwrite', 'confirm_merge', 'open_after', 'autostart',
-                      'context_menu', 'open_after_extract', 'keep_structure'):
+                      'context_menu', 'open_after_extract', 'keep_structure', 'ad_disabled'):
                 s[k] = bool(raw.get(k, DEFAULT_SETTINGS[k]))
+            _rec = raw.get('_ad_recent_imgs')
+            if isinstance(_rec, list):
+                s['_ad_recent_imgs'] = [str(x) for x in _rec][:8]
             for k in ('out_dir', 'extract_dir'):
                 v = raw.get(k)
                 s[k] = v if isinstance(v, str) else ''
+            if not raw.get('_cfg19_open_after'):
+                # 老版本配置的一次性迁移：完成弹窗已有“打开文件夹”按钮，
+                # 不再自动弹出资源管理器窗口（用户可在设置页重新打开）
+                s['open_after'] = False
+                s['open_after_extract'] = False
+                try:
+                    save_settings(s)
+                except Exception:
+                    pass
     except Exception:
         pass
     if sys.platform == 'win32':
@@ -1634,7 +1656,8 @@ def archive_kind(path):
         _kind_cache[key] = '7z'
         return '7z'
     if head[:4] in (b'ZPK3', b'ZPG1'):
-        kind = _probe_core(path)
+        # 这两个魔数本身就是 core 系格式，直接派发，省去一次 probe 子进程冷启动（拖包进解压页更快）
+        kind = 'core'
     else:
         kind = kind_of_magic(head)
         if kind is None:
@@ -1781,13 +1804,95 @@ def _list_7z(path, pw=''):
     return out
 
 
+_list_cache = {}
+
+
+_list_cache = {}
+_list_disk_cache = {}
+_list_disk_loaded = False
+_LIST_DISK_MAX = 64
+
+
+def _list_cache_disk_path():
+    return os.path.join(_config_base_dir(), 'LightPress', 'list_cache.json')
+
+
+def _list_cache_disk_load():
+    """首次用到时载入磁盘列表缓存（历史里列过的包，再次拖入解压页秒开）。"""
+    global _list_disk_loaded
+    if _list_disk_loaded:
+        return
+    _list_disk_loaded = True
+    try:
+        with open(_list_cache_disk_path(), 'r', encoding='utf-8') as f:
+            raw = json.load(f)
+        if isinstance(raw, list):
+            for it in raw[:256]:
+                try:
+                    k = (str(it['p']), int(it['s']), int(it['m']))
+                    ent = it.get('e')
+                    if isinstance(ent, list) and ent:
+                        _list_disk_cache[k] = [{'dir': bool(e.get('dir')),
+                                                'size': int(e.get('size', 0) or 0),
+                                                'name': str(e.get('name', ''))}
+                                               for e in ent if isinstance(e, dict)]
+                except (KeyError, TypeError, ValueError):
+                    continue
+    except Exception:
+        pass
+
+
+def _list_cache_disk_store(key, entries):
+    """异步把一次成功的列表写盘（仅无密码打开的包，绝不落盘密码）。"""
+    if not entries:
+        return
+    _list_disk_cache[key] = list(entries)
+    if len(_list_disk_cache) > _LIST_DISK_MAX:
+        for old in list(_list_disk_cache.keys())[:-_LIST_DISK_MAX]:
+            _list_disk_cache.pop(old, None)
+
+    def _write():
+        try:
+            data = [{'p': k[0], 's': k[1], 'm': k[2], 'e': v}
+                    for k, v in _list_disk_cache.items()]
+            p = _list_cache_disk_path()
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            tmp = p + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, p)
+        except Exception:
+            pass
+    try:
+        import threading as _th
+        _th.Timer(0.5, _write).start()
+    except Exception:
+        pass
+
+
 def list_archive(path, pw=''):
-    """用引擎的 list 命令读出归档内容：[{dir, size, name}]。"""
+    """用引擎的 list 命令读出归档内容：[{dir, size, name}]。
+    引擎对大包枚举需整体解码（GPU L5、2000 条约 4 秒），成功结果按
+    路径+大小+mtime 记忆内存与磁盘缓存，重复拖入同一包即时显示。"""
+    _list_cache_disk_load()
     kind = archive_kind(path)
     if kind in ('zip', '7z'):
         return _sysarchive_list_sync(path, kind, pw)
     if not kind:
         return None
+    try:
+        st = os.stat(path)
+        ck = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    except OSError:
+        ck = None
+    if ck is not None:
+        if ck in _list_cache:
+            return _list_cache[ck]
+        if (pw or '') == '' and ck in _list_disk_cache:
+            ent = _list_disk_cache[ck]
+            if len(_list_cache) < 64:
+                _list_cache[ck] = ent
+            return ent
     exe = find_exe(CORE_NAME if kind == 'core' else PACK_NAME)
     if not exe:
         return None
@@ -1812,6 +1917,10 @@ def list_archive(path, pw=''):
             except ValueError:
                 sz = 0
             out.append({'dir': False, 'size': sz, 'name': f[2]})
+    if ck is not None and len(_list_cache) < 64:
+        _list_cache[ck] = out
+        if (pw or '') == '':
+            _list_cache_disk_store(ck, out)
     return out
 
 
@@ -2692,6 +2801,10 @@ class App:
         self._mini = None
         self._rate = 0.0
         self._eta = None
+        # 心跳进度：引擎某些阶段（GPU 压缩集中写出、解压前置读取、扫描阶段）长时间不发 PROG，
+        # 界面用缓慢爬行的估算进度保持“活着”的反馈，真实 PROG 到来后立即以真实值为准
+        self._hb_val = 0.0
+        self._hb_last = 0.0
         self._done_bytes = 0
         self._total_bytes = 0
         self._last_prog_t = 0.0
@@ -3139,6 +3252,12 @@ class App:
         cur = self._anim_cur.get(key, target)
         if abs(cur - target) < 1e-6:
             return
+        # 若正朝同一目标做同一时长/缓动的动画，保留原有起点与起始时间，
+        # 绝不每帧重置 t0（否则 _draw_progress 里紧接的 _anim_get 只会拿到 1 微秒间隔，
+        # 导致进度环与百分比永远卡在 0%）
+        a = self._anims.get(key)
+        if a and len(a) >= 5 and abs(a[1] - target) < 1e-6 and a[3] == dur and a[4] == ease:
+            return
         self._anims[key] = (cur, target, time.time(), dur, ease)
 
     def _anim_get(self, key, target):
@@ -3406,60 +3525,91 @@ class App:
 
     # -------------------------------------------------------------- 拖放
     def _enable_drag_drop(self):
+        """Native C drop hook + timer polling (no Python callback inside Tcl native mainloop).
+
+        A Python ctypes SetWindowSubclass callback runs inside Tcl's GIL-released native
+        message loop and aborts on Python 3.14 with PyEval_RestoreThread GIL mismatch.
+        lp_drop_hook.dll handles WM_DROPFILES purely in C; we poll its queue here.
+        """
         if sys.platform != 'win32':
             return False
         try:
             import ctypes as ct
             from ctypes import wintypes as wt
+            cands = []
+            if getattr(sys, 'frozen', False):
+                mp = getattr(sys, '_MEIPASS', None)
+                if mp:
+                    cands.append(os.path.join(mp, 'lp_drop_hook.dll'))
+                exe_d = os.path.dirname(os.path.abspath(sys.executable))
+                cands.append(os.path.join(exe_d, '_internal', 'lp_drop_hook.dll'))
+            cands.append(os.path.join(HERE, 'lp_drop_hook.dll'))
+            repo_root = os.path.dirname(HERE)
+            cands.append(os.path.join(repo_root, 'build', 'lp_drop_hook.dll'))
+            cands.append(os.path.join(repo_root, 'shell_ext', 'build', 'lp_drop_hook.dll'))
+            dll_path = next((c for c in cands if os.path.isfile(c)), None)
+            if not dll_path:
+                return False
+
             self.root.update_idletasks()
-            shell = ct.WinDLL('shell32', use_last_error=True)
-            com = ct.WinDLL('comctl32', use_last_error=True)
             user = ct.WinDLL('user32', use_last_error=True)
-            ptr = ct.c_size_t
-            callback = ct.WINFUNCTYPE(ct.c_ssize_t, wt.HWND, wt.UINT, ptr, ct.c_ssize_t, ptr, ptr)
             user.GetAncestor.argtypes = (wt.HWND, wt.UINT)
             user.GetAncestor.restype = wt.HWND
             hwnd = user.GetAncestor(self.root.winfo_id(), 2)
             if not hwnd:
                 return False
-            com.SetWindowSubclass.argtypes = (wt.HWND, callback, ptr, ptr)
-            com.RemoveWindowSubclass.argtypes = (wt.HWND, callback, ptr)
-            com.DefSubclassProc.argtypes = (wt.HWND, wt.UINT, ptr, ct.c_ssize_t)
-            com.DefSubclassProc.restype = ct.c_ssize_t
-            shell.DragAcceptFiles.argtypes = (wt.HWND, wt.BOOL)
-            shell.DragQueryFileW.argtypes = (wt.HANDLE, wt.UINT, wt.LPWSTR, wt.UINT)
-            shell.DragQueryFileW.restype = wt.UINT
-            shell.DragFinish.argtypes = (wt.HANDLE,)
 
-            @callback
-            def receive(window, msg, wparam, lparam, sub_id, data):
-                if msg == 0x0233:  # WM_DROPFILES
-                    try:
-                        paths = []
-                        count = shell.DragQueryFileW(wparam, 0xFFFFFFFF, None, 0)
-                        for i in range(min(count, 64)):
-                            size = shell.DragQueryFileW(wparam, i, None, 0)
-                            if 0 < size < 32768:
-                                buf = ct.create_unicode_buffer(size + 1)
-                                if shell.DragQueryFileW(wparam, i, buf, size + 1):
-                                    paths.append(buf.value)
-                        if paths:
-                            self.root.after_idle(self._on_drop, paths)
-                    except (OSError, tk.TclError):
-                        pass
-                    finally:
-                        shell.DragFinish(wparam)
-                    return 0
-                if msg == 0x0082:  # WM_NCDESTROY
-                    com.RemoveWindowSubclass(window, self._drop_proc, sub_id)
-                return com.DefSubclassProc(window, msg, wparam, lparam)
-
-            self._drop_proc = receive
-            if not com.SetWindowSubclass(hwnd, receive, 1, 0):
+            dll = ct.CDLL(dll_path)
+            dll.lp_drop_install.argtypes = [ct.c_void_p]
+            dll.lp_drop_install.restype = ct.c_int
+            dll.lp_drop_poll.argtypes = [wt.LPWSTR, ct.c_int]
+            dll.lp_drop_poll.restype = ct.c_int
+            dll.lp_drop_uninstall.argtypes = []
+            dll.lp_drop_uninstall.restype = None
+            if not dll.lp_drop_install(hwnd):
                 return False
-            shell.DragAcceptFiles(hwnd, True)
+            self._drop_dll = dll  # keep loaded for process lifetime
+
+            def poll_drop():
+                try:
+                    if not self.root.winfo_exists():
+                        return
+                except Exception:
+                    try:
+                        dll.lp_drop_uninstall()
+                    except Exception:
+                        pass
+                    return
+                if getattr(self, '_closing', False):
+                    try:
+                        dll.lp_drop_uninstall()
+                    except Exception:
+                        pass
+                    return
+                try:
+                    buf = ct.create_unicode_buffer(65536)
+                    for _ in range(8):
+                        n = dll.lp_drop_poll(buf, 65536)
+                        if n <= 0:
+                            break
+                        raw = ct.wstring_at(buf, n)
+                        paths = [s for s in raw.split('\x00') if s]
+                        if paths:
+                            try:
+                                self._on_drop(paths)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                try:
+                    if self.root.winfo_exists():
+                        self._drop_poll_id = self.root.after(50, poll_drop)
+                except Exception:
+                    pass
+
+            self._drop_poll_id = self.root.after(50, poll_drop)
             return True
-        except (OSError, AttributeError, tk.TclError):
+        except Exception:
             return False
 
     def _on_drop(self, files):
@@ -4180,7 +4330,7 @@ class _UiMixin:
     def _draw_compress(self):
         T = self.T
         self._cy = self._page_offset()
-        dx, dy, dw, dh = 121.0, 110.0, 1541.0, 320.0
+        dx, dy, dw, dh = 121.0, 110.0, 1541.0, 288.0
         hov = (self._hover == 'drop')
         phase = (round((time.time() * 40.0 % 27.0) / 27.0 * 12) % 12) * 27.0 / 12 if hov else 0.0
         ph = self.gfx.dashed(self.L(dw), self.L(dh), self.L(24),
@@ -4190,7 +4340,7 @@ class _UiMixin:
         _dash_it = self.blit(ph, dx, dy)
         self.hit('drop', dx, dy, dw, dh)
         cx = dx + dw / 2.0
-        cy = dy + 115.0
+        cy = dy + 105.0
         pulse = 3.0 * (0.5 + 0.5 * math.sin(time.time() * 4.2)) if hov else 0.0
         _d = self.L(104 + pulse * 2)
         _circ_it = self.cv.create_image(round(self.X(cx) - _d / 2), round(self.Y(cy) - _d / 2),
@@ -4198,19 +4348,19 @@ class _UiMixin:
         bob = 3.0 * math.sin(time.time() * 4.2) if hov else 0.0
         _icon_it = self.blit(self.gfx.drop_icon(self.L(46), T['accent']), cx - 23, cy - 23 + bob)
         self._dyn.append(('drop', _dash_it, _circ_it, _icon_it, dx, dy, dw, dh, cx, cy))
-        self.text(cx, dy + 204, tr('drop_title'), 28, T['ink'], 'center', bold=True)
+        self.text(cx, dy + 194, tr('drop_title'), 28, T['ink'], 'center', bold=True)
         a, b, c = tr('drop_sub_a'), tr('drop_sub_link'), tr('drop_sub_b')
         sc = max(0.01, self.s)
         wa, wb, wc = self._measure(a, 18) / sc, self._measure(b, 18) / sc, self._measure(c, 18) / sc
         x0 = cx - (wa + wb + wc) / 2.0
-        yy = dy + 247.0
+        yy = dy + 236.0
         self.text(x0, yy, a, 18, T['muted'], 'w')
         self.text(x0 + wa, yy, b, 18, T['accent'], 'w')
         self.hit('drop_link', x0 + wa, yy - 15, wb, 30)
         self.text(x0 + wa + wb, yy, c, 18, T['muted'], 'w')
 
         # ---------------- 文件列表卡片
-        fx, fy, fw, fh = 119.0, 467.0, 936.0, 540.0
+        fx, fy, fw, fh = 119.0, 432.0, 936.0, 576.0
         self.card(fx, fy, fw, fh, 20)
         self.text(fx + 25, fy + 29, tr('file_list'), 20, T['ink'], 'w', bold=True)
         tw = self._measure(tr('file_list'), 20, True) / sc
@@ -4278,13 +4428,13 @@ class _UiMixin:
         if len(self.items) > 4:
             self._scrollbar(fx + fw - 10, ry0, 4 * ROW_H, len(self.items), 4, first)
 
-        self.line_h(fx, fy + 483, fw)
-        self.text(fx + 21, fy + 513, tr('footer_items', n=len(self.items),
+        self.line_h(fx, fy + 519, fw)
+        self.text(fx + 21, fy + 549, tr('footer_items', n=len(self.items),
                                         size=human(self.total_size())), 15, T['muted'], 'w')
-        self.text(fx + fw - 21, fy + 513, tr('footer_more'), 15, T['faint'], 'e')
+        self.text(fx + fw - 21, fy + 549, tr('footer_more'), 15, T['faint'], 'e')
 
         # ---------------- 设置卡片
-        sx, sy, sw, sh = 1091.0, 467.0, 574.0, 540.0
+        sx, sy, sw, sh = 1091.0, 432.0, 574.0, 576.0
         self.card(sx, sy, sw, sh, 20)
         self.text(sx + 25, sy + 29, tr('set_title'), 20, T['ink'], 'w', bold=True)
         self.line_h(sx, sy + 58, sw)
@@ -4292,22 +4442,22 @@ class _UiMixin:
         tx = sx + 22.0
         tw2 = sw - 44.0
 
-        self.text(lx, sy + 82, tr('fmt_label'), 17, T['ink2'], 'w')
-        self._seg('fmt', tx, sy + 99, tw2, 34,
+        self.text(lx, sy + 76, tr('fmt_label'), 17, T['ink2'], 'w')
+        self._seg('fmt', tx, sy + 92, tw2, 34,
                   [('zpg', tr('fmt_zpg')), ('zp', tr('fmt_zp')), ('pak', tr('fmt_pak')),
                    ('zip', tr('fmt_zip')), ('7z', tr('fmt_7z'))],
                   self.fmt, 'seg_fmt')
-        self.text(lx, sy + 157, tr('backend_label'), 17, T['ink2'], 'w')
-        self._seg('mode', tx, sy + 174, tw2, 34,
+        self.text(lx, sy + 146, tr('backend_label'), 17, T['ink2'], 'w')
+        self._seg('mode', tx, sy + 162, tw2, 34,
                   [('gpu', tr('be_gpu')), ('cpu', tr('be_cpu')), ('legacy', tr('be_legacy'))],
                   self.backend, 'seg_mode')
-        self.text(lx, sy + 232, tr('level_label'), 17, T['ink2'], 'w')
-        self._seg('level', tx, sy + 249, tw2, 34,
+        self.text(lx, sy + 216, tr('level_label'), 17, T['ink2'], 'w')
+        self._seg('level', tx, sy + 232, tw2, 34,
                   [(str(i), tr('lv%d' % i)) for i in range(1, 6)], self.level, 'seg_level')
 
-        self.text(lx, sy + 307, tr('pw_label'), 17, T['ink2'], 'w')
-        self._toggle('pw_toggle', sx + sw - 22 - 48, sy + 293, bool(self.password), 'pw')
-        fy2 = sy + 325.0
+        self.text(lx, sy + 298, tr('pw_label'), 17, T['ink2'], 'w')
+        self._toggle('pw_toggle', sx + sw - 22 - 48, sy + 284, bool(self.password), 'pw')
+        fy2 = sy + 320.0
         self._field(tx, fy2, tw2, 34, focus=self._pw_focus)
         self.icon('eye', tx + tw2 - 34, fy2 + 5, 24, tint=T['muted'])
         self.hit('pw_eye', tx + tw2 - 38, fy2 + 3, 32, 28)
@@ -4318,23 +4468,47 @@ class _UiMixin:
             self.text(tx + 14, fy2 + 17, tr('pw_ph'), 17, T['faint'], 'w')
             self.hit('pw_field', tx, fy2, tw2 - 44, 34)
 
-        self.line_h(sx, sy + 385, sw)
-        self.text(lx, sy + 411, tr('est_label'), 17, T['ink2'], 'w')
-        if self._est_busy:
-            self._spinner(tx + tw2 - 120, sy + 411, T['accent'])
-            self.text(tx + tw2, sy + 411, tr('est_calc'), 17, T['muted'], 'e')
-        elif self._est is None:
-            self.text(tx + tw2, sy + 411, tr('est_none'), 26, T['ink'], 'e', bold=True)
+        # 输出位置（压缩到哪里）：默认与源文件相同，可点击“修改…”选择目标文件夹
+        self.line_h(sx, sy + 376, sw)
+        self.text(lx, sy + 396, tr('co_out_label'), 17, T['ink2'], 'w')
+        _oval = self.settings.get('out_dir') or ''
+        _obx = tx + tw2
+        if _oval:
+            _rst = tr('co_out_reset')
+            _rw = self._measure(_rst, 15) / sc
+            self.text(_obx, sy + 420, _rst, 15, T['faint'], 'e')
+            self.hit('co_out_reset', _obx - _rw - 8, sy + 405, _rw + 16, 30)
+            _obx -= _rw + 30
+        _brw = tr('co_out_browse')
+        _bw = self._measure(_brw, 15) / sc
+        self.text(_obx, sy + 420, _brw, 15, T['accent'], 'e')
+        self.hit('co_out_browse', _obx - _bw - 8, sy + 405, _bw + 16, 30)
+        if _oval:
+            # 可用宽度 = 文字起点到「修改…」按钮左边缘的距离，留 12 DU 间距，避免与按钮文字重叠
+            _btn_left = _obx - _bw
+            _avail = _btn_left - (tx + 2) - 12
+            self.text(tx + 2, sy + 420, self._short(_oval, 4000), 15,
+                      T['ink'], 'w', max_du=max(60.0, _avail))
         else:
-            self.text(tx + tw2, sy + 411, tr('est_value', size=human(self._est)), 26,
+            self.text(tx + 2, sy + 420, tr('co_out_default'), 15, T['muted'], 'w')
+
+        self.line_h(sx, sy + 450, sw)
+        self.text(lx, sy + 472, tr('est_label'), 17, T['ink2'], 'w')
+        if self._est_busy:
+            self._spinner(tx + tw2 - 120, sy + 472, T['accent'])
+            self.text(tx + tw2, sy + 472, tr('est_calc'), 17, T['muted'], 'e')
+        elif self._est is None:
+            self.text(tx + tw2, sy + 472, tr('est_none'), 26, T['ink'], 'e', bold=True)
+        else:
+            self.text(tx + tw2, sy + 472, tr('est_value', size=human(self._est)), 26,
                       T['ink'], 'e', bold=True)
         note = tr('est_note_fmt', level=tr('lv%s' % self.level),
                   fmt=tr('fmt_%s_d' % self.fmt))
         if self.fmt == 'zpg' and self.level in ('4', '5'):
             note = tr('zpg_compatible' if self.settings.get('zpg_v16') else 'zpg_current')
-        self.text(tx + tw2, sy + 436, note, 14, T['muted'], 'e', max_du=tw2)
+        self.text(tx + tw2, sy + 497, note, 14, T['muted'], 'e', max_du=tw2)
 
-        self._button('start', tx, sy + 463, tw2, 52, tr('btn_compress'), 'dark', 'compress',
+        self._button('start', tx, sy + 510, tw2, 50, tr('btn_compress'), 'dark', 'compress',
                      enabled=bool(self.items) and not self.busy)
 
     def _type_text(self, it):
@@ -4791,6 +4965,8 @@ class _CoreMixin:
                 self.task['total'] = t
                 self.task['pct'] = max(0.0, min(100.0, d * 100.0 / t))
                 self._progress = self.task['pct']
+                self._hb_last = time.time()
+                self._hb_val = self.task['pct']
                 self._dirty = True
         elif kind == 'task':
             _, token, task, status = ev
@@ -4801,6 +4977,8 @@ class _CoreMixin:
                 self._last_prog_d = 0
                 self._rate = 0.0
                 self._eta = None
+                self._hb_val = 0.0
+                self._hb_last = time.time()
                 self._dirty = True
         elif kind == 'done':
             self._apply_done(ev[1])
@@ -4861,6 +5039,17 @@ class _CoreMixin:
             self._drop_menu(event)
         elif name == 'start':
             self.do_compress()
+        elif name == 'co_out_browse':
+            p = filedialog.askdirectory(parent=self.root,
+                                        initialdir=self.settings.get('out_dir') or '')
+            if p:
+                self.settings['out_dir'] = p
+                self._persist()
+                self._dirty = True
+        elif name == 'co_out_reset':
+            self.settings['out_dir'] = ''
+            self._persist()
+            self._dirty = True
         elif name == 'pw_toggle':
             self._toggle_pw()
         elif name == 'pw_eye':
@@ -4948,10 +5137,13 @@ class _CoreMixin:
         pct = 0.0
         if t:
             pct = float(t.get('pct', 0.0))
-        # 百分比平滑滚动到目标值，而不是跳变
-        if abs(self._anim_cur.get('pct', pct) - pct) > 0.05:
-            self._anim_to('pct', pct, dur=0.35, ease='quint')
-        pct = self._anim_get('pct', pct)
+        if self.busy:
+            # 心跳爬行值与真实进度取最大，保证 GPU 压缩集中写出/解压前置读取等引擎静默阶段进度也在动
+            pct = max(pct, getattr(self, '_hb_val', 0.0))
+        # 进度条属于目标值连续变化的实时数据：直接显示当前值，不走 _anim_to 补间
+        # （补间在每帧目标变化时重置起始时间，会导致进度环与百分比永远卡在 0%）
+        self._anim_cur['pct'] = pct
+        self._anims.pop('pct', None)
         if self.paused:
             status = tr('pg_status_pause')
         elif t and t.get('status') == 'done':
@@ -5258,6 +5450,8 @@ class _EngineMixin:
         self.t0 = time.perf_counter()
         self._task_token = object()
         self._progress = 0
+        self._hb_val = 0.0
+        self._hb_last = time.time()
         self.task = None
         self._rate = 0.0
         self._eta = None
@@ -5445,6 +5639,7 @@ class _EngineMixin:
     def _finish_run(self):
         self.busy = False
         self.paused = False
+        self._hb_val = 0.0
         done = [t for t in self.tasks if t.get('status') == 'done']
         self.task = None
         self._task_token = None
@@ -5490,7 +5685,13 @@ class _EngineMixin:
         self.history.insert(0, entry)
         if len(self.history) > 2000:
             del self.history[2000:]
-        save_history(self.history)
+        if not save_history(self.history):
+            # 极少数情况下目标被占用（如另一实例正在读）导致写入失败，延迟重试一次，避免历史记录丢失
+            try:
+                import threading as _th
+                _th.Timer(0.3, lambda: save_history(self.history)).start()
+            except Exception:
+                pass
 
     # -------------------------------------------------------------- 入口：压缩
     def do_compress(self):
@@ -5551,7 +5752,20 @@ class _EngineMixin:
         allsel = (len(self.sel) == len(ent))
         selection = None if allsel else {ent[i]['name'] for i in self.sel}
         base = os.path.splitext(arc['path'])[0]
-        out = self.settings.get('extract_dir') or base
+        # 归档内若存在多个顶层条目（压缩单个文件夹时引擎不写入顶层文件夹名），
+        # 统一在解压根目录内再套一层以包名命名的文件夹，保证“压缩一个文件夹 →
+        # 解压得到同样的文件夹”，内容不会散落到目标目录里（与 7-Zip/资源管理器行为一致）
+        _tops = set()
+        for _e in ent:
+            _nm = str(_e.get('name', '')).replace('\\', '/')
+            _top = _nm.split('/')[0] if _nm else ''
+            if _top:
+                _tops.add(_top)
+        _out_root = self.settings.get('extract_dir') or os.path.dirname(base)
+        if len(_tops) > 1:
+            out = os.path.join(_out_root, os.path.basename(base))
+        else:
+            out = self.settings.get('extract_dir') or base
         if os.path.isdir(out) and any(os.scandir(out)):
             first = ent[min(self.sel)]['name'] if self.sel else ''
             clash = os.path.join(out, *first.replace('\\', '/').split('/')) if first else ''
@@ -5665,6 +5879,8 @@ class _EngineMixin:
             cv.create_text(22, 28, text=name, anchor='w', fill=T['ink'],
                            font=(FONT_FAMILY, -15, 'bold'))
             pct = (t or {}).get('pct', 0.0) if t else 0.0
+            if self.busy:
+                pct = max(pct, getattr(self, '_hb_val', 0.0))
             bar = self.gfx.bar(w - 44, 8, pct, T['progress_track'], T['progress_fill'])
             cv.create_image(22, 48, anchor='nw', image=bar)
             cv.create_text(22, 72, text='%.0f%%' % pct, anchor='w', fill=T['muted'],
@@ -6450,29 +6666,49 @@ class _PagesMixin:
             self._dirty = True
 
     def _wrap(self, text, du, max_du):
-        words = text.split(' ')
-        if len(words) <= 1:
-            out, line = [], ''
-            for ch in text:
-                if self._measure(line + ch, du) / max(0.01, self.s) > max_du and line:
+        """按显式换行先分段，再逐段按词/字宽折行；空行保留为空串占位。
+        关键：绝不把带 \\n 的字符串整段交给 Canvas text 渲染，否则会和下一行叠印成乱码。"""
+        if not getattr(self, 's', 0):
+            self.s = float(self.cv.winfo_width() or DU_W) / max(1.0, DU_W)
+        sc = max(0.01, self.s)
+        out = []
+        for para in str(text or '').split('\n'):
+            if not para.strip():
+                out.append('')
+                continue
+            words = para.split(' ')
+            if len(words) <= 1:
+                line = ''
+                for ch in para:
+                    if self._measure(line + ch, du) / sc > max_du and line:
+                        out.append(line)
+                        line = ch
+                    else:
+                        line += ch
+                if line:
                     out.append(line)
-                    line = ch
+                continue
+            line = ''
+            for w in words:
+                t = (line + ' ' + w).strip()
+                if self._measure(t, du) / sc > max_du and line:
+                    out.append(line)
+                    line = w
                 else:
-                    line += ch
+                    line = t
+                # 单个超长词（如长路径片段）单独再按字符折行，保证任何情况下不超宽
+                if self._measure(line, du) / sc > max_du:
+                    chunk = ''
+                    for ch in line:
+                        if self._measure(chunk + ch, du) / sc > max_du and chunk:
+                            out.append(chunk)
+                            chunk = ch
+                        else:
+                            chunk += ch
+                    line = chunk
             if line:
                 out.append(line)
-            return out
-        out, line = [], ''
-        for w in words:
-            t = (line + ' ' + w).strip()
-            if self._measure(t, du) / max(0.01, self.s) > max_du and line:
-                out.append(line)
-                line = w
-            else:
-                line = t
-        if line:
-            out.append(line)
-        return out
+        return out or ['']
 
     def _draw_popup(self):
         p = self.popup
@@ -6489,6 +6725,10 @@ class _PagesMixin:
         ph, pad = self.gfx.rr(w, h, 0, fill=_dim)
         self.cv.create_image(0, 0, anchor='nw', image=ph)
         pw, phh = p['w'], p['h']
+        if p.get('type') not in ('done', 'pw', 'exists'):
+            # 确认/错误弹窗：按折行后的行数动态加高，避免多行正文挤到按钮上
+            _plines = self._wrap(p.get('msg', ''), 16, pw - 60)[:8]
+            phh = max(phh, 196 + len(_plines) * 26)
         t = min(1.0, (time.time() - self._popup_t) / 0.22)
         off = (1.0 - t) ** 3 * 24.0
         x = (DU_W - pw) / 2.0
@@ -6629,8 +6869,9 @@ class _PagesMixin:
         else:
             title = tr('pop_err_title') if kind == 'error' else tr('pop_confirm_title')
             self.text(x + 30, y + 48, title, 22, T['ink'], 'w', bold=True)
-            for i, ln in enumerate(self._wrap(p.get('msg', ''), 16, pw - 60)[:6]):
-                self.text(x + 30, y + 96 + i * 26, ln, 16, T['ink2'], 'w')
+            for i, ln in enumerate(_plines):
+                if ln:
+                    self.text(x + 30, y + 96 + i * 26, ln, 16, T['ink2'], 'w')
             self._button('pop:cancel', x + 30, y + phh - 84, (pw - 72) / 2, 50, tr('pop_cancel'),
                          'ghost', du=17)
             self._button('pop:ok', x + 42 + (pw - 72) / 2, y + phh - 84, (pw - 72) / 2, 50,
@@ -8319,6 +8560,21 @@ def _tick_perf(self):
                 pass
         if self.busy:
             self._update_rate()
+            _hb_t = self.task
+            if _hb_t and not self.paused:
+                _hb_real = float(_hb_t.get('pct', 0.0) or 0.0)
+                _hb_now = time.time()
+                if _hb_now - self._hb_last > 1.0:
+                    # 超过 1 秒没有真实 PROG 事件：缓慢爬行（压缩上限 92%，解压上限 70%），
+                    # 保证 GPU 压缩集中写出、解压前置读取、扫描等引擎静默阶段界面进度也在动
+                    _hb_cap = 92.0 if _hb_t.get('kind') == 'compress' else 70.0
+                    if self._hb_val < _hb_cap:
+                        self._hb_val += (_hb_cap - self._hb_val) * 0.0022
+                        if self._hb_val < _hb_real:
+                            self._hb_val = _hb_real
+                        self._dirty = True
+                else:
+                    self._hb_val = _hb_real
         elif self.page == 'compress':
             self._maybe_estimate()
         now = time.time()
@@ -10892,7 +11148,8 @@ def _ad_cancel_timer(self):
 
 def _ad_schedule(self, delay_ms=None):
     _ad_cancel_timer(self)
-    if getattr(self, '_closing', False) or getattr(self, '_ad_closed', False) or getattr(self, '_ad_shown', False):
+    if getattr(self, '_closing', False) or getattr(self, '_ad_closed', False) \
+            or getattr(self, '_ad_shown', False) or self.settings.get('ad_disabled'):
         return
     if delay_ms is None:
         env_ms = os.environ.get('LIGHTPRESS_AD_DELAY_MS')
@@ -10911,7 +11168,8 @@ def _ad_schedule(self, delay_ms=None):
 
 def _ad_timer_fire(self):
     self._ad_after_id = None
-    if getattr(self, '_closing', False) or getattr(self, '_ad_closed', False) or getattr(self, '_ad_shown', False):
+    if getattr(self, '_closing', False) or getattr(self, '_ad_closed', False) \
+            or getattr(self, '_ad_shown', False) or self.settings.get('ad_disabled'):
         return
     self._ad_shown = True
     try:
@@ -10922,7 +11180,8 @@ def _ad_timer_fire(self):
 
 
 def _ad_close_popup(self, open_url=None):
-    """关闭广告弹窗并标记本次运行不再弹出；可选在后台线程打开推广链接。"""
+    """关闭广告弹窗并永久标记不再弹出（本次运行 + 以后每次打开程序都不再弹）；
+    可选在后台线程打开推广链接。"""
     _ad_cancel_timer(self)
     win = getattr(self, '_ad_win', None)
     self._ad_win = None
@@ -10933,6 +11192,11 @@ def _ad_close_popup(self, open_url=None):
             pass
     self._ad_photo = None
     self._ad_closed = True
+    self.settings['ad_disabled'] = True
+    try:
+        save_settings(self.settings)
+    except Exception:
+        pass
     if open_url:
         url = str(open_url)
 
@@ -10945,7 +11209,7 @@ def _ad_close_popup(self, open_url=None):
 
 
 def _ad_show_popup(self):
-    if getattr(self, '_closing', False) or getattr(self, '_ad_closed', False):
+    if getattr(self, '_closing', False) or getattr(self, '_ad_closed', False) or self.settings.get('ad_disabled'):
         return
     if getattr(self, '_ad_win', None) is not None:
         try:
@@ -10964,7 +11228,16 @@ def _ad_show_popup(self):
         return
 
     import random as _rnd
-    entry = _rnd.choice(items)
+    # 随机抽取素材，并避开最近展示过的素材（持久化到配置，跨启动也不连续重复）
+    _recent = list(self.settings.get('_ad_recent_imgs') or [])
+    _pool = [it for it in items if it.get('image') not in _recent] or items
+    entry = _rnd.choice(_pool)
+    if entry.get('image'):
+        self.settings['_ad_recent_imgs'] = (_recent + [entry['image']])[-3:]
+        try:
+            save_settings(self.settings)
+        except Exception:
+            pass
     img_rel = entry.get('image')
     url = entry.get('url')
     if not img_rel or not url:
@@ -11094,7 +11367,11 @@ def _init_with_ad(self, *a, **kw):
     self._ad_photo = None
     self._ad_after_id = None
     _prev_init_for_ad(self, *a, **kw)
-    self._ad_schedule()
+    # 若用户历史上已经关过一次广告，跨启动直接不再排定时器
+    if self.settings.get('ad_disabled'):
+        self._ad_closed = True
+    else:
+        self._ad_schedule()
 
 
 def _shutdown_with_ad(self):

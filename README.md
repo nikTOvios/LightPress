@@ -79,9 +79,9 @@
 | [`LightPress-1.9.1-OneDir-Windows-x64.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-OneDir-Windows-x64.zip) | **Windows 64 位 OneDir 文件夹版 1.9.1（推荐）**：含全部 1.9.1 界面与拖放修复，版本信息 1.9.1.0、关闭 UPX。解压后双击 `LightPress/LightPress.exe`（请连同 `_internal` 文件夹一起使用，不要单独拷走 exe） |
 | [`LightPress-1.9.1-OneDir-Windows-x64.zip.sha256`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-OneDir-Windows-x64.zip.sha256) | Windows 1.9.1 OneDir 压缩包 SHA-256 校验值 |
 | [`SHA256SUMS-1.9.1.txt`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/SHA256SUMS-1.9.1.txt) | 1.9.1 发布包 SHA-256 清单 |
-| [`LightPress-1.9.0-macos-arm64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.0/LightPress-1.9.0-macos-arm64.app.zip) | **macOS Apple 芯片**（M1/M2/M3/M4 等，沿用 1.9.0 安装包，原生引擎与 1.9.1 一致）：解压后首次请右键 `LightPress.app` →「打开」 |
-| [`LightPress-1.9.0-macos-x86_64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.0/LightPress-1.9.0-macos-x86_64.app.zip) | **macOS Intel 处理器**版（1.9.0 安装包）：首次同样右键「打开」 |
-| [`LightPress-1.9.0-linux-x86_64.tar.gz`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.0/LightPress-1.9.0-linux-x86_64.tar.gz) | **Linux x86_64**（Ubuntu 22.04+/Debian 12+，1.9.0 安装包）：解压后运行 `bash install.sh`（免 root 安装） |
+| [`LightPress-1.9.1-macos-arm64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-macos-arm64.app.zip) | **macOS Apple 芯片**（M1/M2/M3/M4 等，1.9.1 修复版）：解压后首次请右键 `LightPress.app` →「打开」 |
+| [`LightPress-1.9.1-macos-x86_64.app.zip`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-macos-x86_64.app.zip) | **macOS Intel 处理器**版（1.9.1 修复版）：首次同样右键「打开」 |
+| [`LightPress-1.9.1-linux-x86_64.tar.gz`](https://github.com/nikTOvios/LightPress/releases/download/v1.9.1/LightPress-1.9.1-linux-x86_64.tar.gz) | **Linux x86_64**（Ubuntu 22.04+/Debian 12+，1.9.1 修复版）：解压后运行 `bash install.sh`（免 root 安装） |
 
 Mac / Linux 版本默认使用 CPU 增强模式（DirectCompute 为 Windows 专有技术），原生支持 ZIP / 7z（需系统 `libarchive`，macOS 一般已自带，Ubuntu/Debian 可执行 `sudo apt-get install libarchive13`）。
 
